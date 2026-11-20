@@ -1,0 +1,738 @@
+#!/usr/bin/env bash
+# ig60: IG60 Build Kit command-line tool.
+# Builds Ezurio Summit Linux images for the Sentrius IG60 inside an
+# Ubuntu 22.04 Podman container, from an Ubuntu 24.04 x86-64 host
+# (dedicated server or WSL2).
+# Run "ig60 help" for commands.
+set -euo pipefail
+
+KIT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+# shellcheck source=kit.conf
+source "$KIT_DIR/kit.conf"
+
+SRC_HOST="$KIT_DIR/work/ig60_${IG60_RELEASE}"
+SRC_CTR="/kit/work/ig60_${IG60_RELEASE}"
+
+# Build output folder for a Buildroot target, relative to the source tree.
+# Ezurio's build uses output/<target>; older layouts used buildroot/output/<target>.
+out_rel() {
+    if [[ ! -d "$SRC_HOST/output/$1" && -d "$SRC_HOST/buildroot/output/$1" ]]; then
+        echo "buildroot/output/$1"
+    else
+        echo "output/$1"
+    fi
+}
+
+# ---------- helpers ----------
+info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mWARN:\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+
+target_of() {          # sd|nand -> Buildroot target name
+    case "$1" in
+        sd)   echo ig60llsd ;;
+        nand) echo ig60ll ;;
+        *)    die "Unknown target '$1'. Use: sd, nand" ;;
+    esac
+}
+
+# ---------- host checks ----------
+# The IG60_TEST_* variables exist only so the kit's own tests can simulate
+# other hosts. Never set them for real builds.
+OS_RELEASE_FILE="${IG60_TEST_OS_RELEASE:-/etc/os-release}"
+PROC_VERSION_FILE="${IG60_TEST_PROC_VERSION:-/proc/version}"
+SUBUID_FILE="${IG60_TEST_SUBUID:-/etc/subuid}"
+SUBGID_FILE="${IG60_TEST_SUBGID:-/etc/subgid}"
+
+host_arch()  { echo "${IG60_TEST_ARCH:-$(uname -m)}"; }
+host_os() {
+    # shellcheck source=/dev/null
+    ( . "$OS_RELEASE_FILE" 2>/dev/null; echo "${ID:-unknown} ${VERSION_ID:-unknown}" )
+}
+is_wsl()     { grep -qi microsoft "$PROC_VERSION_FILE" 2>/dev/null; }
+on_win_drive() { [[ "$KIT_DIR" == /mnt/[a-zA-Z]/* || "$KIT_DIR" == /mnt/[a-zA-Z] ]]; }
+has_subids() {
+    local u; u="$(id -un)"
+    grep -qE "^(${u}|$(id -u)):" "$SUBUID_FILE" 2>/dev/null &&
+    grep -qE "^(${u}|$(id -u)):" "$SUBGID_FILE" 2>/dev/null
+}
+
+# Windows path for a folder inside WSL2 (empty if not on WSL2).
+win_path() {
+    is_wsl || return 0
+    if command -v wslpath >/dev/null; then wslpath -w "$1" 2>/dev/null && return 0; fi
+    printf '\\\\wsl.localhost\\%s%s\n' "${WSL_DISTRO_NAME:-Ubuntu-24.04}" "${1//\//\\}"
+}
+
+# Stop early on hosts that cannot build (called by setup, fetch, build).
+need_host() {
+    local arch; arch="$(host_arch)"
+    [[ "$arch" == x86_64 ]] || die "This host is $arch. IG60 builds need an x86-64 host (Ezurio's cross-compiler is x86-64 only)."
+    if is_wsl && on_win_drive; then
+        die "The kit is on the Windows drive ($KIT_DIR). Move it into your Ubuntu home folder, e.g.: mv \"$KIT_DIR\" ~/"
+    fi
+    [[ "$(host_os)" == "ubuntu 24.04" ]] || warn "This host runs $(host_os). The supported build host is Ubuntu 24.04."
+    has_subids || die "Your user has no subuid/subgid ranges for rootless Podman. Run: sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $(id -un) && podman system migrate"
+}
+
+need_podman() { command -v podman >/dev/null || die "Podman is not installed. Run: sudo apt install -y podman"; }
+need_image()  { podman image exists "$IMAGE_NAME" || die "Build image missing. Run: ig60 setup"; }
+need_source() { [[ -d "$SRC_HOST/som-external" ]] || die "Source not fetched. Run: ig60 fetch"; }
+
+# Run a command inside the build container, as your own user.
+run_in() {
+    need_podman; need_image
+    local tty=()
+    [[ -t 0 && -t 1 ]] && tty=(-it)
+    podman run --rm "${tty[@]}" \
+        --userns=keep-id \
+        -e HOME=/kit/work \
+        -e BR2_DL_DIR=/kit/dl \
+        -e IG60_RELEASE="$IG60_RELEASE" \
+        -e IG60_SIGNED_UPDATES="${IG60_SIGNED_UPDATES:-yes}" \
+        -v "$KIT_DIR":/kit \
+        -w /kit \
+        "$IMAGE_NAME" "$@"
+}
+
+# Build one target (sd or nand), rootless.
+build_target() {
+    run_in /kit/scripts/kit-build.sh "$(target_of "$1")" /kit/work/fragment.conf
+}
+
+# Print the option lines of a .conf file: no comments, no blank lines,
+# no inline "# ..." comments, no surrounding spaces.
+clean_options() {
+    sed -e 's/[[:space:]]*#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$1" | grep -v '^$' || true
+}
+
+# Collect active options (profiles + packages.conf) into one fragment file.
+make_fragment() {
+    local out="$KIT_DIR/work/fragment.conf" p
+    : > "$out"
+    for p in $PROFILES; do
+        [[ -f "$KIT_DIR/profiles/$p.conf" ]] || die "Profile '$p' not found in profiles/"
+        clean_options "$KIT_DIR/profiles/$p.conf" >> "$out"
+    done
+    clean_options "$KIT_DIR/packages.conf" >> "$out"
+    # keep the last setting of each option
+    tac "$out" | awk -F= '!seen[$1]++' | tac > "$out.tmp" && mv "$out.tmp" "$out"
+}
+
+# True if a Buildroot option is defined anywhere in the fetched source.
+symbol_exists() {
+    local sym="${1#BR2_}"
+    grep -rqsE "^[[:space:]]*(menu)?config[[:space:]]+BR2_${sym}\b" \
+        --include='Config.in*' --exclude-dir=output "$SRC_HOST" 2>/dev/null
+}
+
+validate_fragment() {
+    local bad=0 line sym
+    while IFS= read -r line; do
+        [[ "$line" =~ ^BR2_[A-Z0-9_]+= ]] || { warn "Not a Buildroot option line: '$line'"; bad=1; continue; }
+        sym="${line%%=*}"
+        symbol_exists "$sym" || { warn "Option $sym does not exist in release $IG60_RELEASE"; bad=1; }
+    done < "$KIT_DIR/work/fragment.conf"
+    [[ $bad -eq 0 ]] || die "Fix the options above in packages.conf or profiles/, then rebuild."
+}
+
+# ---------- keys and signing ----------
+KEYS_DIR="$KIT_DIR/keys"
+EZ_KEYS="$SRC_HOST/som-external/board/configs-common/keys"
+SIGN_CMD="${IG60_SIGN_CMD:-}"
+
+# Certificate that verifies update signatures: yours, else Ezurio's.
+update_cert() {
+    if [[ -f "$KEYS_DIR/update_signing.crt" ]]; then echo "$KEYS_DIR/update_signing.crt"
+    else echo "$EZ_KEYS/update_signing.crt"; fi
+}
+
+# True if two files have identical contents (handles symlinks).
+same_file() { [[ -f "$1" && -f "$2" ]] && cmp -s "$(readlink -f "$1")" "$(readlink -f "$2")"; }
+
+# Print one line per Ezurio development key this build would use.
+dev_keys_in_use() {
+    local ownsign=0
+    if [[ ! -f "$KEYS_DIR/update_signing.crt" ]] || same_file "$KEYS_DIR/update_signing.crt" "$EZ_KEYS/update_signing.crt"; then
+        echo "update-signing certificate (gateways would trust Ezurio's public key for updates)"
+    else
+        if [[ -n "$SIGN_CMD" ]]; then ownsign=1
+        elif [[ -f "$KEYS_DIR/update_signing.key" ]] && ! same_file "$KEYS_DIR/update_signing.key" "$EZ_KEYS/update_signing.key"; then ownsign=1; fi
+        [[ $ownsign -eq 1 ]] || echo "update-signing private key (keys/update_signing.key missing and IG60_SIGN_CMD not set)"
+    fi
+    if [[ ! -f "$KEYS_DIR/rest-server/server.crt" ]] || same_file "$KEYS_DIR/rest-server/server.crt" "$EZ_KEYS/rest-server/server.crt"; then
+        echo "REST server certificate and private key in /rodata"
+    fi
+    echo "/rodata encryption key (key-fs.bin; replaced only through Ezurio's production secure-boot provisioning, see keys/README.md)"
+}
+
+# Warn about Ezurio development keys and ask whether to continue.
+# Non-interactive runs continue only with --allow-dev-keys or IG60_ALLOW_DEV_KEYS=1.
+# Print one line per key of yours (keys/) that this build will use.
+own_keys_in_use() {
+    local c="$KEYS_DIR/update_signing.crt"
+    if [[ -f "$c" ]] && ! same_file "$c" "$EZ_KEYS/update_signing.crt"; then
+        echo "update-signing certificate: $(openssl x509 -in "$c" -noout -subject 2>/dev/null | sed 's/^subject= *//')"
+        if [[ -n "$SIGN_CMD" ]]; then echo "update signing: IG60_SIGN_CMD"
+        elif [[ -f "$KEYS_DIR/update_signing.key" ]]; then echo "update signing: keys/update_signing.key"; fi
+    fi
+    if [[ -f "$KEYS_DIR/rest-server/server.crt" ]] && ! same_file "$KEYS_DIR/rest-server/server.crt" "$EZ_KEYS/rest-server/server.crt"; then
+        echo "REST server certificate: $(openssl x509 -in "$KEYS_DIR/rest-server/server.crt" -noout -subject 2>/dev/null | sed 's/^subject= *//')"
+    fi
+}
+
+confirm_dev_keys() {
+    local allow="$1" list ans a own
+    own="$(own_keys_in_use)"
+    if [[ -n "$own" ]]; then
+        info "Using your keys from keys/:"
+        while IFS= read -r a; do printf '        - %s\n' "$a"; done <<<"$own"
+    fi
+    list="$(dev_keys_in_use)"
+    [[ -n "$list" ]] || return 0
+    warn "This build uses Ezurio DEVELOPMENT keys. They are published in Ezurio's source, so anyone can use them:"
+    while IFS= read -r a; do printf '        - %s\n' "$a" >&2; done <<<"$list"
+    warn "Fine for lab and test units. Do not deploy these images to production gateways (see keys/README.md)."
+    if [[ "$allow" == 1 || "${IG60_ALLOW_DEV_KEYS:-0}" == 1 ]]; then
+        warn "Continuing: development keys accepted on the command line."
+        return 0
+    fi
+    if [[ -t 0 ]]; then
+        read -r -p "Continue with Ezurio development keys? [y/N] " ans
+        if [[ ! "$ans" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+            if [[ "$list" == *key-fs.bin* && $(wc -l <<<"$list") -eq 1 ]]; then
+                die "Stopped. Only key-fs.bin is still Ezurio's; it changes only with Ezurio's production secure-boot provisioning (keys/README.md). Answer y to build with it."
+            fi
+            die "Stopped. Put your own keys in keys/ (see keys/README.md; ig60 keys-init creates a lab set), then build again."
+        fi
+    else
+        die "Not continuing without confirmation. Rerun with --allow-dev-keys (or IG60_ALLOW_DEV_KEYS=1) to accept development keys."
+    fi
+}
+
+need_tools() {
+    local t miss=()
+    for t in "$@"; do command -v "$t" >/dev/null || miss+=("$t"); done
+    [[ ${#miss[@]} -eq 0 ]] || die "Missing on this host: ${miss[*]}. Run: sudo apt install -y ${miss[*]}"
+}
+
+# Write the signature of file $1 to $2: IG60_SIGN_CMD, else keys/, else Ezurio's dev key.
+sign_file() {
+    if [[ -n "$SIGN_CMD" ]]; then
+        sh -c "$SIGN_CMD" < "$1" > "$2" || die "IG60_SIGN_CMD failed."
+    else
+        local key="$KEYS_DIR/update_signing.key"
+        [[ -f "$key" ]] || key="$EZ_KEYS/update_signing.key"
+        [[ -f "$key" ]] || die "No signing key: add keys/update_signing.key or set IG60_SIGN_CMD."
+        openssl dgst -sha256 -sign "$key" -out "$2" "$1" || die "Signing failed."
+    fi
+    [[ -s "$2" ]] || die "Signing produced an empty signature."
+}
+
+# True if signature $2 over file $1 verifies against certificate $3.
+verify_sig() {
+    local pub; pub="$(mktemp)"
+    openssl x509 -in "$3" -pubkey -noout > "$pub" 2>/dev/null || { rm -f "$pub"; return 1; }
+    openssl dgst -sha256 -verify "$pub" -signature "$2" "$1" >/dev/null 2>&1
+    local rc=$?; rm -f "$pub"; return $rc
+}
+
+# Sign images/ig60ll.swu in place (sw-description first, its .sig second,
+# as swupdate requires) and refresh the copy inside the release tarball.
+sign_swu() {
+    need_tools cpio openssl tar bzip2
+    local img swu tmp order rel cert
+    img="$SRC_HOST/$(out_rel ig60ll)/images"; swu="$img/ig60ll.swu"
+    [[ -f "$swu" ]] || die "No ig60ll.swu to sign. Build the NAND image first: ig60 build nand"
+    tmp="$(mktemp -d)"
+    # shellcheck disable=SC2064  # expand now
+    trap "rm -rf '$tmp'" RETURN
+    (cd "$tmp" && cpio -idm --quiet < "$swu") || die "Could not unpack ig60ll.swu"
+    order="$(cpio -it --quiet < "$swu" | grep -vx 'sw-description.sig' || true)"
+    [[ "$(head -n1 <<<"$order")" == sw-description ]] || die "ig60ll.swu does not start with sw-description."
+    sign_file "$tmp/sw-description" "$tmp/sw-description.sig"
+    cert="$(update_cert)"
+    verify_sig "$tmp/sw-description" "$tmp/sw-description.sig" "$cert" \
+        || die "The new signature does not verify against ${cert#"$KIT_DIR"/}. Check that the key and certificate match."
+    (cd "$tmp" && { echo sw-description; echo sw-description.sig; tail -n +2 <<<"$order"; } \
+        | cpio -o --quiet -H crc > "$tmp/.signed.swu") || die "Could not repack ig60ll.swu"
+    mv -f "$tmp/.signed.swu" "$swu"
+    # With signed updates on, Ezurio's generate_swu.sh signs first with a key it
+    # generates in images/keys/ when none exists. The kit's signature replaces
+    # that one; remove the throwaway key so it is never copied or trusted.
+    rm -rf "$img/keys"
+    rel="$(find "$img" -maxdepth 1 -name 'ig60ll-summit-*.tar.bz2' -printf '%T@ %p\n' | sort -nr | head -n1 | cut -d' ' -f2-)"
+    if [[ -n "$rel" ]]; then
+        bzip2 -dc "$rel" > "$tmp/.rel.tar"
+        tar --delete -f "$tmp/.rel.tar" ig60ll.swu 2>/dev/null || true
+        tar -rf "$tmp/.rel.tar" -C "$img" --owner=root --group=root ig60ll.swu
+        bzip2 -c "$tmp/.rel.tar" > "$rel.tmp" && mv -f "$rel.tmp" "$rel"
+    fi
+    local by="Ezurio's DEVELOPMENT key"
+    if [[ -n "$SIGN_CMD" ]]; then by="IG60_SIGN_CMD"
+    elif [[ -f "$KEYS_DIR/update_signing.key" ]]; then by="keys/update_signing.key"; fi
+    info "Signed ig60ll.swu with $by${rel:+ (release tarball updated)}"
+}
+
+cmd_sign_swu() { need_source; sign_swu; }
+
+# Check a .swu: sw-description first, signature second and valid, and every
+# image's sha256 in sw-description matching the file in the package.
+cmd_verify_swu() {
+    need_tools cpio openssl
+    local swu="${1:-}" cert="${2:-}" tmp first second bad=0 n=0 f want got
+    [[ -n "$swu" ]] || { need_source; swu="$SRC_HOST/$(out_rel ig60ll)/images/ig60ll.swu"; }
+    [[ -f "$swu" ]] || die "No update package at $swu"
+    [[ -n "$cert" ]] || { need_source; cert="$(update_cert)"; }
+    [[ -f "$cert" ]] || die "Certificate not found: $cert"
+    tmp="$(mktemp -d)"
+    # shellcheck disable=SC2064
+    trap "rm -rf '$tmp'" RETURN
+    first="$(cpio -it --quiet < "$swu" | sed -n 1p)"; second="$(cpio -it --quiet < "$swu" | sed -n 2p)"
+    info "Package: ${swu#"$KIT_DIR"/}"
+    info "Trusted certificate: ${cert#"$KIT_DIR"/} ($(openssl x509 -in "$cert" -noout -subject 2>/dev/null | sed 's/^subject=//'))"
+    same_file "$cert" "$EZ_KEYS/update_signing.crt" && warn "That is Ezurio's DEVELOPMENT certificate."
+    [[ "$first" == sw-description ]] || die "First entry is '$first', not sw-description: swupdate will reject it."
+    [[ "$second" == sw-description.sig ]] || die "Not signed: no sw-description.sig after sw-description. Run: ig60 sign-swu"
+    (cd "$tmp" && cpio -idm --quiet < "$swu")
+    verify_sig "$tmp/sw-description" "$tmp/sw-description.sig" "$cert" \
+        || die "Signature does NOT verify against this certificate. Do not install."
+    echo "  [ok] signature verifies"
+    while read -r f want; do
+        n=$((n+1))
+        if [[ ! -f "$tmp/$f" ]]; then echo "  [!!] $f listed but missing"; bad=1; continue; fi
+        got="$(sha256sum "$tmp/$f" | cut -d' ' -f1)"
+        if [[ "$got" == "$want" ]]; then echo "  [ok] $f"; else echo "  [!!] $f sha256 mismatch"; bad=1; fi
+    done < <(grep -oE '(filename|sha256)[[:space:]]*=[[:space:]]*"[^"]*"' "$tmp/sw-description" \
+             | awk -F'"' '/^filename/{f=$2; next} /^sha256/{if(f!=""){print f, $2; f=""}}' | sort -u)
+    [[ $n -gt 0 ]] || die "No image checksums found in sw-description."
+    [[ $bad -eq 0 ]] || die "Package contents do not match sw-description. Do not install."
+    info "OK: signed by the trusted key, and all $n files match their checksums."
+}
+
+# Create a lab key set in keys/. Production keys belong on a secured machine or HSM.
+cmd_keys_init() {
+    need_tools openssl
+    local name="${1:-IG60 lab}" d="$KEYS_DIR/rest-server"
+    [[ -e "$KEYS_DIR/update_signing.key" || -e "$KEYS_DIR/update_signing.crt" || -e "$d/server.key" ]] \
+        && die "keys/ already holds keys. Move them away first; the kit never overwrites keys."
+    mkdir -p "$d"; chmod 700 "$KEYS_DIR"
+    (umask 077
+     openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 3650 \
+        -keyout "$KEYS_DIR/update_signing.key" -out "$KEYS_DIR/update_signing.crt" \
+        -subj "/O=$name/CN=$name update signing" 2>/dev/null
+     openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 3650 \
+        -keyout "$d/ca.key" -out "$d/ca.crt" -subj "/O=$name/CN=$name REST CA" 2>/dev/null
+     openssl req -newkey rsa:2048 -nodes -sha256 -keyout "$d/server.key" -out "$d/server.csr" \
+        -subj "/O=$name/CN=ig60" 2>/dev/null
+     openssl x509 -req -in "$d/server.csr" -CA "$d/ca.crt" -CAkey "$d/ca.key" -CAcreateserial \
+        -days 3650 -sha256 -out "$d/server.crt" 2>/dev/null
+     rm -f "$d/server.csr" "$d/ca.srl") || die "openssl failed creating keys."
+    info "Created a LAB key set in keys/ (update signing, REST server CA and certificate)."
+    warn "Back up keys/update_signing.key offline. Gateways built with this certificate accept updates only from it."
+    warn "rest-server/ca.key is the REST CA's private key: move it off the build host; builds do not need it."
+    warn "For production, generate keys on a secured machine or in an HSM rather than with this command."
+}
+
+# ---------- commands ----------
+cmd_help() {
+    cat <<EOF
+IG60 Build Kit (Summit Linux $IG60_RELEASE)
+
+First time:
+  ig60 doctor                 Check this host is ready (x86-64, Ubuntu 24.04, Podman)
+  ig60 setup                  Build the Ubuntu 22.04 build container
+  ig60 fetch                  Download the Summit Linux source
+
+Customize the image:
+  ig60 add-python <name>      Add a Python module (e.g. paho-mqtt)
+  ig60 add-package <OPTION>   Add any Buildroot option (e.g. BR2_PACKAGE_HTOP)
+  ig60 remove <name|OPTION>   Remove a package you added
+  ig60 add-file <src> <dest>  Put a file or folder at <dest> on the gateway
+  ig60 search <word>          Find Buildroot packages by name
+  ig60 list                   Show profiles, packages and added files
+
+Build and use:
+  ig60 build [sd|nand|both]   Build images (default: both); asks before using
+                              Ezurio development keys (--allow-dev-keys to skip)
+  ig60 dist                   Copy finished images to dist/ with checksums
+  ig60 flash-sd <device>      Write the SD image to a card (e.g. /dev/sdb)
+  ig60 serve [port]           Serve ig60ll.swu over HTTP for fw_update (default 8000)
+  ig60 sdk                    Build a C/C++ SDK matching your image
+  ig60 verify-rodata [img] [key]  Decrypt the NAND /rodata image with the host's
+                              dm-crypt (sudo) and check it holds a SquashFS
+  ig60 verify-swu [swu] [cert]    Check ig60ll.swu is signed by your key and intact
+  ig60 sign-swu               Sign ig60ll.swu again (ig60 build nand does this)
+  ig60 keys-init [name]       Create a LAB key set in keys/ (see keys/README.md)
+
+Maintenance:
+  ig60 shell                  Open a shell in the build container
+  ig60 menuconfig [sd|nand]   Advanced: Buildroot menu (changes not saved by the kit)
+  ig60 clean [sd|nand|all]    Delete build output (all: also the source)
+EOF
+}
+
+cmd_doctor() {
+    local ok=1 arch os free_gb
+    info "IG60 Build Kit in $KIT_DIR, release $IG60_RELEASE"
+    arch="$(host_arch)"; os="$(host_os)"
+    if [[ "$arch" == x86_64 ]]; then echo "  [ok] CPU architecture x86_64"
+    else echo "  [!!] CPU architecture $arch: an x86-64 host is required"; ok=0; fi
+    if [[ "$os" == "ubuntu 24.04" ]]; then echo "  [ok] Ubuntu 24.04"
+    else echo "  [!!] host OS is '$os': the supported build host is Ubuntu 24.04"; ok=0; fi
+    if is_wsl; then
+        echo "  [ok] running under WSL2"
+        if on_win_drive; then echo "  [!!] kit is on the Windows drive ($KIT_DIR): move it to your Ubuntu home folder"; ok=0
+        else echo "  [ok] kit is on the Linux filesystem"; fi
+    fi
+    if has_subids; then echo "  [ok] rootless Podman ids (subuid/subgid) set for $(id -un)"
+    else echo "  [!!] no subuid/subgid ranges for $(id -un): sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $(id -un)"; ok=0; fi
+    if command -v podman >/dev/null; then echo "  [ok] podman $(podman --version | awk '{print $3}')"
+    else echo "  [!!] podman missing: sudo apt install -y podman"; ok=0; fi
+    if command -v podman >/dev/null && podman image exists "$IMAGE_NAME"; then echo "  [ok] build image $IMAGE_NAME"
+    else echo "  [--] build image not built yet: ig60 setup"; fi
+    if [[ -d "$SRC_HOST/som-external" ]]; then echo "  [ok] source fetched"
+    else echo "  [--] source not fetched yet: ig60 fetch"; fi
+    free_gb=$(df -BG --output=avail "$KIT_DIR" | tail -1 | tr -dc '0-9')
+    if (( free_gb >= 50 )); then echo "  [ok] ${free_gb} GB free"
+    else echo "  [..] only ${free_gb} GB free; a full build can need 50 GB"; fi
+    echo "  [ok] profiles: $PROFILES"
+    local t miss=()
+    for t in cpio openssl bzip2; do command -v "$t" >/dev/null || miss+=("$t"); done
+    if [[ ${#miss[@]} -eq 0 ]]; then echo "  [ok] signing tools (cpio, openssl, bzip2)"
+    else echo "  [!!] missing signing tools: sudo apt install -y ${miss[*]}"; ok=0; fi
+    if [[ -d "$SRC_HOST/som-external" ]]; then
+        local devk; devk="$(dev_keys_in_use)"
+        if [[ -z "$devk" ]]; then echo "  [ok] your own keys in keys/"
+        else while IFS= read -r t; do echo "  [..] Ezurio development key in use: $t"; done <<<"$devk"; fi
+    fi
+    if [[ $ok -eq 1 ]]; then info "Ready."; else die "Fix the items marked [!!]."; fi
+}
+
+cmd_setup() {
+    need_host
+    need_podman
+    mkdir -p "$KIT_DIR"/{work,dl,overlay,dist}
+    [[ -e "$KIT_DIR/overlay/.empty" ]] || touch "$KIT_DIR/overlay/.empty"
+    info "Building container image $IMAGE_NAME (one time, a few minutes)"
+    podman build -t "$IMAGE_NAME" -f "$KIT_DIR/Containerfile" "$KIT_DIR"
+    info "Setup complete. Next: ig60 fetch"
+}
+
+cmd_fetch() {
+    need_host
+    mkdir -p "$KIT_DIR/work" "$KIT_DIR/dl"
+    local name email
+    name="$(git config --global user.name 2>/dev/null || echo 'IG60 Build Kit')"
+    email="$(git config --global user.email 2>/dev/null || echo 'ig60-kit@localhost')"
+    info "Fetching Summit Linux $IG60_RELEASE source"
+    run_in bash -c "
+        set -e
+        git config --global user.name  '$name'
+        git config --global user.email '$email'
+        git config --global color.ui auto
+        mkdir -p '$SRC_CTR' && cd '$SRC_CTR'
+        repo init -u '$IG60_MANIFEST_URL' -m '$IG60_MANIFEST'
+        repo sync -j\$(nproc)
+    "
+    info "Source ready in work/ig60_$IG60_RELEASE. Next: ig60 build"
+}
+
+cmd_add_python() {
+    [[ $# -eq 1 ]] || die "Usage: ig60 add-python <name>   (e.g. ig60 add-python paho-mqtt)"
+    need_source
+    local name="${1,,}" cand sym=""
+    name="${name#python-}"
+    # PyPI and Buildroot names differ sometimes: pyserial is "python-serial".
+    for cand in "$name" "${name#py}" "${name#python}"; do
+        [[ -n "$cand" ]] || continue
+        if symbol_exists "BR2_PACKAGE_PYTHON_$(tr 'a-z-.' 'A-Z__' <<<"$cand")"; then
+            sym="BR2_PACKAGE_PYTHON_$(tr 'a-z-.' 'A-Z__' <<<"$cand")"; break
+        fi
+    done
+    if [[ -z "$sym" ]]; then
+        warn "No Buildroot package found for Python module '$1'. Packages that mention it:"
+        cmd_search "$name" || true
+        die "Pick one with 'ig60 add-package <OPTION>', or package it yourself (guide section 6, 'Add your own files and apps')."
+    fi
+    [[ "$sym" == "BR2_PACKAGE_PYTHON_$(tr 'a-z-.' 'A-Z__' <<<"$name")" ]] || info "Buildroot calls '$1' $sym"
+    cmd_add_package "$sym"
+}
+
+cmd_add_package() {
+    [[ $# -eq 1 ]] || die "Usage: ig60 add-package <BR2_OPTION>"
+    need_source
+    local sym="${1%%=*}"
+    [[ "$sym" =~ ^BR2_[A-Z0-9_]+$ ]] || die "'$1' is not a Buildroot option (they look like BR2_PACKAGE_NAME)"
+    symbol_exists "$sym" || die "$sym does not exist in release $IG60_RELEASE. Try: ig60 search <word>"
+    if grep -q "^${sym}=" "$KIT_DIR/packages.conf"; then
+        info "$sym is already in packages.conf"
+    else
+        echo "${sym}=y" >> "$KIT_DIR/packages.conf"
+        info "Added $sym. Run 'ig60 build' to include it."
+    fi
+}
+
+cmd_remove() {
+    [[ $# -eq 1 ]] || die "Usage: ig60 remove <python-name|BR2_OPTION>"
+    local sym="$1" name cand
+    if [[ "$sym" != BR2_* ]]; then
+        name="${1,,}"; name="${name#python-}"
+        for cand in "$name" "${name#py}" "${name#python}"; do
+            [[ -n "$cand" ]] || continue
+            sym="BR2_PACKAGE_PYTHON_$(tr 'a-z-.' 'A-Z__' <<<"$cand")"
+            grep -q "^${sym}=" "$KIT_DIR/packages.conf" && break
+        done
+    fi
+    if grep -q "^${sym}=" "$KIT_DIR/packages.conf"; then
+        sed -i "/^${sym}=/d" "$KIT_DIR/packages.conf"
+        info "Removed $sym from packages.conf."
+        warn "Buildroot does not uninstall packages from an existing build. Run 'ig60 clean <sd|nand>' then 'ig60 build' for a clean image."
+    else
+        die "$sym is not in packages.conf"
+    fi
+}
+
+cmd_add_file() {
+    [[ $# -eq 2 ]] || die "Usage: ig60 add-file <source> </absolute/path/on/gateway>"
+    local src="$1" dest="$2"
+    [[ -e "$src" ]] || die "Source '$src' not found"
+    [[ "$dest" == /* ]] || die "Destination must be an absolute path on the gateway, e.g. /opt/myapp/app.py"
+    mkdir -p "$KIT_DIR/overlay$(dirname "$dest")"
+    if [[ -d "$src" ]]; then
+        mkdir -p "$KIT_DIR/overlay$dest"
+        cp -a "$src"/. "$KIT_DIR/overlay$dest"/
+    else
+        cp -a "$src" "$KIT_DIR/overlay$dest"
+    fi
+    info "Added $src -> $dest on the gateway. Run 'ig60 build' to include it."
+}
+
+cmd_search() {
+    [[ $# -eq 1 ]] || die "Usage: ig60 search <word>"
+    need_source
+    local word up
+    word="$1"; up="$(tr 'a-z-.' 'A-Z__' <<<"$word")"
+    # Match the option name, or the package's title and help text
+    # (finds pyserial under BR2_PACKAGE_PYTHON_SERIAL).
+    # shellcheck disable=SC2016
+    find "$SRC_HOST" -path '*/output' -prune -o -name Config.in -print0 2>/dev/null \
+        | xargs -0 -r awk -v up="$up" -v lw="${word,,}" '
+            FNR == 1 { sym = "" }
+            /^[[:space:]]*config[[:space:]]+BR2_PACKAGE_/ { sym = $2 }
+            sym != "" && (index(sym, up) || index(tolower($0), lw)) { print sym; sym = "" }
+          ' 2>/dev/null \
+        | sort -u | head -50 | grep . \
+        || { warn "No packages match '$1'."; return 1; }
+}
+
+cmd_list() {
+    info "Release: $IG60_RELEASE    Profiles: $PROFILES"
+    info "Your packages (packages.conf):"
+    grep -Ev '^[[:space:]]*(#|$)' "$KIT_DIR/packages.conf" | sed 's/^/    /' || echo "    (none)"
+    info "Files added to the gateway (overlay/):"
+    (cd "$KIT_DIR/overlay" 2>/dev/null && find . -type f ! -name .empty | sed 's|^\.|    |') || true
+}
+
+cmd_build() {
+    need_host
+    need_source
+    local which="both" allow=0 a t
+    for a in "$@"; do
+        case "$a" in
+            --allow-dev-keys) allow=1 ;;
+            sd|nand|both) which="$a" ;;
+            *) die "Usage: ig60 build [sd|nand|both] [--allow-dev-keys]" ;;
+        esac
+    done
+    make_fragment
+    validate_fragment
+    confirm_dev_keys "$allow"
+    case "$which" in
+        both) for t in sd nand; do build_target "$t"; done ;;
+        *)    build_target "$which" ;;
+    esac
+    [[ "$which" == sd ]] || sign_swu
+    info "Build finished. Next: ig60 verify-rodata && ig60 verify-swu, then ig60 dist"
+}
+
+cmd_dist() {
+    local stamp dest t tgt img n=0
+    stamp="$(date +%Y%m%d-%H%M)"
+    dest="$KIT_DIR/dist/ig60-${IG60_RELEASE}-${stamp}"
+    for t in sd nand; do
+        tgt="$(target_of "$t")"
+        img="$SRC_HOST/$(out_rel "$tgt")/images"
+        [[ -d "$img" ]] || continue
+        mkdir -p "$dest/$t"
+        cp -rL "$img"/. "$dest/$t"/
+        rm -rf "$dest/$t/keys"   # Ezurio's throwaway signing key; never ship it
+        n=$((n+1))
+    done
+    [[ $n -gt 0 ]] || die "Nothing built yet. Run: ig60 build"
+    (cd "$dest" && find . -type f -print0 | sort -z | xargs -0 sha256sum > "$KIT_DIR/work/SHA256SUMS.tmp")
+    mv "$KIT_DIR/work/SHA256SUMS.tmp" "$dest/SHA256SUMS"
+    cp "$KIT_DIR/packages.conf" "$dest/packages.conf"
+    echo "release=$IG60_RELEASE profiles=$PROFILES built=$stamp" > "$dest/BUILD-INFO"
+    info "Images copied to ${dest#"$KIT_DIR"/}"
+    [[ -f "$dest/nand/ig60ll.swu" ]] && info "Update package: ${dest#"$KIT_DIR"/}/nand/ig60ll.swu"
+    if is_wsl; then info "From Windows: $(win_path "$dest")"; fi
+    info "To install on a gateway, see section 7 of the guide (First NAND install), or run: ig60 serve"
+}
+
+cmd_flash_sd() {
+    [[ $# -eq 1 ]] || die "Usage: ig60 flash-sd /dev/sdX"
+    local dev="$1" img; img="$SRC_HOST/$(out_rel ig60llsd)/images"
+    [[ -x "$img/mksdcard.sh" ]] || die "No SD image yet. Run: ig60 build sd"
+    if [[ ! -b "$dev" ]]; then
+        if is_wsl; then
+            die "$dev not found. WSL2 cannot see USB card readers by default: attach the reader with usbipd-win (usbipd bind / usbipd attach --wsl), check with lsblk, or write the card on a Linux machine."
+        fi
+        die "$dev is not a block device. Check with: lsblk"
+    fi
+    [[ "$(lsblk -no TYPE "$dev" | head -1)" == disk ]] || die "$dev is a partition. Use the whole card, e.g. /dev/sdb not /dev/sdb1"
+    if lsblk -no MOUNTPOINT "$dev" | grep -qE '^/(boot.*)?$'; then
+        die "$dev holds this computer's system disk. Refusing."
+    fi
+    lsblk -o NAME,SIZE,MODEL,TRAN,MOUNTPOINT "$dev"
+    read -r -p "ALL data on $dev will be erased. Type the device name again to continue: " again
+    [[ "$again" == "$dev" ]] || die "Cancelled."
+    (cd "$img" && sudo ./mksdcard.sh "$dev")
+}
+
+# Cross-check the kit's rootless /rodata image against the real dm-crypt:
+# map it on the host exactly as the gateway does and look for SquashFS.
+cmd_verify_rodata() {
+    need_source
+    local img="${1:-}" key="${2:-$SRC_HOST/som-external/board/configs-common/keys/key-fs.bin}"
+    local name=ig60_rodata_verify sectors hex loop magic
+    if [[ -z "$img" ]]; then
+        # Take it from the built NAND root filesystem, so the check covers
+        # exactly what goes on the gateway.
+        local out sq rel
+        out="$SRC_HOST/$(out_rel ig60ll)"
+        sq="$out/images/rootfs.squashfs"
+        [[ -f "$sq" ]] || die "No NAND root filesystem found. Build it first: ig60 build nand"
+        rel="$(run_in unsquashfs -l "/kit/${sq#"$KIT_DIR"/}" | tr -d '\r' \
+               | sed -n 's,^squashfs-root,,p' | grep -E '/rodata[^/]*\.img$' | head -n1 || true)"
+        if [[ -z "$rel" ]]; then
+            [[ -f "$KIT_DIR/work/rodata/rodata.img" ]] || die "No rodata image inside images/rootfs.squashfs. Pass its path: ig60 verify-rodata <img>"
+            img="$KIT_DIR/work/rodata/rodata.img"
+        else
+            rm -rf "$KIT_DIR/work/rodata-check"
+            run_in unsquashfs -q -n -d /kit/work/rodata-check "/kit/${sq#"$KIT_DIR"/}" "$rel" >/dev/null
+            img="$KIT_DIR/work/rodata-check$rel"
+            info "Found $rel in the NAND root filesystem"
+        fi
+    fi
+    [[ -n "$img" && -f "$img" ]] || die "No rodata image found. Pass its path: ig60 verify-rodata <img>"
+    [[ -f "$key" ]] || die "Key file not found: $key"
+    command -v dmsetup >/dev/null || die "dmsetup is not installed on this host. Run: sudo apt install -y dmsetup"
+    info "Image: ${img#"$KIT_DIR"/}"
+    info "Key:   ${key#"$KIT_DIR"/}"
+    sectors=$(( $(stat -c %s "$img") / 512 ))
+    hex="$(od -An -v -tx1 "$key" | tr -d ' \n')"
+    loop="$(sudo losetup -f --show -r "$img")" || die "Could not attach a loop device."
+    # shellcheck disable=SC2064  # expand now: these values are fixed
+    trap "sudo dmsetup remove $name 2>/dev/null; sudo losetup -d $loop 2>/dev/null" EXIT
+    # The table goes in on stdin so the key never appears in the process list.
+    printf '0 %s crypt aes-xts-plain64 %s 0 %s 0 1 sector_size:512\n' "$sectors" "$hex" "$loop" \
+        | sudo dmsetup create "$name" --readonly || die "dmsetup could not create the dm-crypt device."
+    magic="$(sudo head -c 4 "/dev/mapper/$name")"
+    [[ "$magic" == hsqs ]] || die "Decrypted image does not start with a SquashFS header. Do not install this build."
+    if command -v unsquashfs >/dev/null; then
+        sudo unsquashfs -ll "/dev/mapper/$name" | sed 's/^/    /'
+    fi
+    if command -v unsquashfs >/dev/null && command -v openssl >/dev/null; then
+        local want got cert; cert="$(update_cert)"
+        want="$(openssl x509 -in "$cert" -pubkey -noout 2>/dev/null | sha256sum | cut -d' ' -f1)"
+        got="$(sudo unsquashfs -cat "/dev/mapper/$name" public/ssl/misc/update.pem 2>/dev/null | sha256sum | cut -d' ' -f1)"
+        if [[ "$got" == "$want" ]]; then
+            echo "  [ok] update.pem matches ${cert#"$KIT_DIR"/}"
+            same_file "$cert" "$EZ_KEYS/update_signing.crt" && warn "That is Ezurio's DEVELOPMENT certificate."
+        else
+            warn "update.pem in /rodata does not match ${cert#"$KIT_DIR"/}: gateways would trust a different update key."
+        fi
+    fi
+    info "OK: the real dm-crypt decrypts rodata.img to a valid SquashFS."
+}
+
+cmd_sdk() {
+    need_source
+    local tgt; tgt="$(target_of "${1:-sd}")"
+    [[ -f "$SRC_HOST/$(out_rel "$tgt")/.config" ]] || die "Build the image first: ig60 build ${1:-sd}"
+    run_in make -C "$SRC_CTR/som-external" "VERSION=$IG60_RELEASE" "BR2_SUMMIT_BUILD_VERSION=$IG60_RELEASE" "${tgt}-sdk"
+    info "SDK tarball: work/ig60_$IG60_RELEASE/$(out_rel "$tgt")/images/${tgt}-sdk.tar.gz"
+}
+
+cmd_menuconfig() {
+    need_source
+    local tgt; tgt="$(target_of "${1:-nand}")"
+    [[ -f "$SRC_HOST/$(out_rel "$tgt")/.config" ]] || die "Build once first: ig60 build ${1:-nand}"
+    warn "Changes made here are lost on 'ig60 clean'. To keep a change, add its option with 'ig60 add-package'."
+    run_in make -C "$SRC_CTR/som-external" "${tgt}-menuconfig"
+}
+
+cmd_serve() {
+    local port="${1:-8000}" dir latest
+    [[ "$port" =~ ^[0-9]+$ ]] || die "Usage: ig60 serve [port]"
+    latest=""
+    if [[ -d "$KIT_DIR/dist" ]]; then
+        latest="$(find "$KIT_DIR/dist" -mindepth 2 -maxdepth 2 -type d -path '*/ig60-*/nand' | sort | tail -1)"
+    fi
+    if [[ -n "$latest" ]]; then dir="$latest"
+    else dir="$SRC_HOST/$(out_rel ig60ll)/images"; fi
+    [[ -f "$dir/ig60ll.swu" ]] || die "No ig60ll.swu yet. Run: ig60 build nand  (then ig60 dist)"
+    info "Serving ${dir#"$KIT_DIR"/} on port $port. Press Ctrl-C to stop."
+    info "SHA-256: $(sha256sum "$dir/ig60ll.swu" | awk '{print $1}')"
+    local ip
+    for ip in $(hostname -I 2>/dev/null); do
+        [[ "$ip" == *:* ]] && continue
+        echo "    On the gateway: fw_update http://$ip:$port/ig60ll.swu"
+    done
+    if is_wsl; then
+        warn "Gateways on your network usually cannot reach WSL2. If fw_update cannot connect, copy ig60ll.swu to a USB stick from: $(win_path "$dir")"
+    fi
+    exec python3 -m http.server "$port" --directory "$dir"
+}
+
+cmd_shell() { run_in bash; }
+
+cmd_clean() {
+    case "${1:-}" in
+        sd|nand) local rel; rel="$(out_rel "$(target_of "$1")")"
+                 rm -rf "${SRC_HOST:?}/${rel:?}"; info "Removed $1 build output." ;;
+        all)     read -r -p "Delete the source and all build output (downloads are kept)? [y/N] " a
+                 [[ "$a" == [yY] ]] || die "Cancelled."
+                 rm -rf "$SRC_HOST"; info "Removed source and output. Run 'ig60 fetch' to start again." ;;
+        *)       die "Usage: ig60 clean [sd|nand|all]" ;;
+    esac
+}
+
+# ---------- dispatch ----------
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+    help|-h|--help) cmd_help ;;
+    doctor)      cmd_doctor ;;
+    setup)       cmd_setup ;;
+    fetch)       cmd_fetch ;;
+    add-python)  cmd_add_python "$@" ;;
+    add-package) cmd_add_package "$@" ;;
+    remove)      cmd_remove "$@" ;;
+    add-file)    cmd_add_file "$@" ;;
+    search)      cmd_search "$@" ;;
+    list)        cmd_list ;;
+    build)       cmd_build "$@" ;;
+    dist)        cmd_dist ;;
+    flash-sd)    cmd_flash_sd "$@" ;;
+    serve)       cmd_serve "$@" ;;
+    sdk)         cmd_sdk "$@" ;;
+    verify-rodata) cmd_verify_rodata "$@" ;;
+    verify-swu)  cmd_verify_swu "$@" ;;
+    sign-swu)    cmd_sign_swu ;;
+    keys-init)   cmd_keys_init "$@" ;;
+    menuconfig)  cmd_menuconfig "$@" ;;
+    shell)       cmd_shell ;;
+    clean)       cmd_clean "$@" ;;
+    *) die "Unknown command '$cmd'. Run: ig60 help" ;;
+esac

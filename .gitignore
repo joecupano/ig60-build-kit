@@ -1,0 +1,8 @@
+# Created by the kit; never commit
+work/
+dl/
+dist/
+ccache/
+# Your keys: never commit (only the README is tracked)
+keys/*
+!keys/README.md
