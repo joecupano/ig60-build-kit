@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
+#
 # ig60: IG60 Build Kit command-line tool.
+#
 # Builds Ezurio Summit Linux images for the Sentrius IG60 inside an
 # Ubuntu 22.04 Podman container, from an Ubuntu 24.04 x86-64 host
 # (dedicated server or WSL2).
+#
 # Run "ig60 help" for commands.
+#
+
 set -euo pipefail
 
 KIT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -23,7 +28,9 @@ out_rel() {
     fi
 }
 
-# ---------- helpers ----------
+#
+# Helpers
+#
 info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mWARN:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -36,9 +43,12 @@ target_of() {          # sd|nand -> Buildroot target name
     esac
 }
 
-# ---------- host checks ----------
+#
+# Host checks
+#
 # The IG60_TEST_* variables exist only so the kit's own tests can simulate
 # other hosts. Never set them for real builds.
+#
 OS_RELEASE_FILE="${IG60_TEST_OS_RELEASE:-/etc/os-release}"
 PROC_VERSION_FILE="${IG60_TEST_PROC_VERSION:-/proc/version}"
 SUBUID_FILE="${IG60_TEST_SUBUID:-/etc/subuid}"
@@ -57,14 +67,18 @@ has_subids() {
     grep -qE "^(${u}|$(id -u)):" "$SUBGID_FILE" 2>/dev/null
 }
 
+#
 # Windows path for a folder inside WSL2 (empty if not on WSL2).
+#
 win_path() {
     is_wsl || return 0
     if command -v wslpath >/dev/null; then wslpath -w "$1" 2>/dev/null && return 0; fi
     printf '\\\\wsl.localhost\\%s%s\n' "${WSL_DISTRO_NAME:-Ubuntu-24.04}" "${1//\//\\}"
 }
 
+#
 # Stop early on hosts that cannot build (called by setup, fetch, build).
+#
 need_host() {
     local arch; arch="$(host_arch)"
     [[ "$arch" == x86_64 ]] || die "This host is $arch. IG60 builds need an x86-64 host (Ezurio's cross-compiler is x86-64 only)."
@@ -79,7 +93,9 @@ need_podman() { command -v podman >/dev/null || die "Podman is not installed. Ru
 need_image()  { podman image exists "$IMAGE_NAME" || die "Build image missing. Run: ig60 setup"; }
 need_source() { [[ -d "$SRC_HOST/som-external" ]] || die "Source not fetched. Run: ig60 fetch"; }
 
+#
 # Run a command inside the build container, as your own user.
+#
 run_in() {
     need_podman; need_image
     local tty=()
@@ -95,18 +111,24 @@ run_in() {
         "$IMAGE_NAME" "$@"
 }
 
+#
 # Build one target (sd or nand), rootless.
+#
 build_target() {
     run_in /kit/scripts/kit-build.sh "$(target_of "$1")" /kit/work/fragment.conf
 }
 
+#
 # Print the option lines of a .conf file: no comments, no blank lines,
 # no inline "# ..." comments, no surrounding spaces.
+#
 clean_options() {
     sed -e 's/[[:space:]]*#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$1" | grep -v '^$' || true
 }
 
+#
 # Collect active options (profiles + packages.conf) into one fragment file.
+#
 make_fragment() {
     local out="$KIT_DIR/work/fragment.conf" p
     : > "$out"
@@ -119,7 +141,9 @@ make_fragment() {
     tac "$out" | awk -F= '!seen[$1]++' | tac > "$out.tmp" && mv "$out.tmp" "$out"
 }
 
+#
 # True if a Buildroot option is defined anywhere in the fetched source.
+#
 symbol_exists() {
     local sym="${1#BR2_}"
     grep -rqsE "^[[:space:]]*(menu)?config[[:space:]]+BR2_${sym}\b" \
@@ -136,21 +160,29 @@ validate_fragment() {
     [[ $bad -eq 0 ]] || die "Fix the options above in packages.conf or profiles/, then rebuild."
 }
 
-# ---------- keys and signing ----------
+#
+# Keys and signing
+#
 KEYS_DIR="$KIT_DIR/keys"
 EZ_KEYS="$SRC_HOST/som-external/board/configs-common/keys"
 SIGN_CMD="${IG60_SIGN_CMD:-}"
 
+#
 # Certificate that verifies update signatures: yours, else Ezurio's.
+#
 update_cert() {
     if [[ -f "$KEYS_DIR/update_signing.crt" ]]; then echo "$KEYS_DIR/update_signing.crt"
     else echo "$EZ_KEYS/update_signing.crt"; fi
 }
 
+#
 # True if two files have identical contents (handles symlinks).
+#
 same_file() { [[ -f "$1" && -f "$2" ]] && cmp -s "$(readlink -f "$1")" "$(readlink -f "$2")"; }
 
+#
 # Print one line per Ezurio development key this build would use.
+#
 dev_keys_in_use() {
     local ownsign=0
     if [[ ! -f "$KEYS_DIR/update_signing.crt" ]] || same_file "$KEYS_DIR/update_signing.crt" "$EZ_KEYS/update_signing.crt"; then
@@ -166,9 +198,11 @@ dev_keys_in_use() {
     echo "/rodata encryption key (key-fs.bin; replaced only through Ezurio's production secure-boot provisioning, see keys/README.md)"
 }
 
+#
 # Warn about Ezurio development keys and ask whether to continue.
 # Non-interactive runs continue only with --allow-dev-keys or IG60_ALLOW_DEV_KEYS=1.
 # Print one line per key of yours (keys/) that this build will use.
+#
 own_keys_in_use() {
     local c="$KEYS_DIR/update_signing.crt"
     if [[ -f "$c" ]] && ! same_file "$c" "$EZ_KEYS/update_signing.crt"; then
@@ -216,7 +250,9 @@ need_tools() {
     [[ ${#miss[@]} -eq 0 ]] || die "Missing on this host: ${miss[*]}. Run: sudo apt install -y ${miss[*]}"
 }
 
+#
 # Write the signature of file $1 to $2: IG60_SIGN_CMD, else keys/, else Ezurio's dev key.
+#
 sign_file() {
     if [[ -n "$SIGN_CMD" ]]; then
         sh -c "$SIGN_CMD" < "$1" > "$2" || die "IG60_SIGN_CMD failed."
@@ -229,7 +265,9 @@ sign_file() {
     [[ -s "$2" ]] || die "Signing produced an empty signature."
 }
 
+#
 # True if signature $2 over file $1 verifies against certificate $3.
+#
 verify_sig() {
     local pub; pub="$(mktemp)"
     openssl x509 -in "$3" -pubkey -noout > "$pub" 2>/dev/null || { rm -f "$pub"; return 1; }
@@ -237,8 +275,10 @@ verify_sig() {
     local rc=$?; rm -f "$pub"; return $rc
 }
 
+#
 # Sign images/ig60ll.swu in place (sw-description first, its .sig second,
 # as swupdate requires) and refresh the copy inside the release tarball.
+#
 sign_swu() {
     need_tools cpio openssl tar bzip2
     local img swu tmp order rel cert
@@ -276,8 +316,10 @@ sign_swu() {
 
 cmd_sign_swu() { need_source; sign_swu; }
 
+#
 # Check a .swu: sw-description first, signature second and valid, and every
 # image's sha256 in sw-description matching the file in the package.
+#
 cmd_verify_swu() {
     need_tools cpio openssl
     local swu="${1:-}" cert="${2:-}" tmp first second bad=0 n=0 f want got
@@ -310,7 +352,9 @@ cmd_verify_swu() {
     info "OK: signed by the trusted key, and all $n files match their checksums."
 }
 
+#
 # Create a lab key set in keys/. Production keys belong on a secured machine or HSM.
+#
 cmd_keys_init() {
     need_tools openssl
     local name="${1:-IG60 lab}" d="$KEYS_DIR/rest-server"
@@ -334,7 +378,9 @@ cmd_keys_init() {
     warn "For production, generate keys on a secured machine or in an HSM rather than with this command."
 }
 
-# ---------- commands ----------
+#
+# Commands
+#
 cmd_help() {
     cat <<EOF
 IG60 Build Kit (Summit Linux $IG60_RELEASE)
@@ -600,8 +646,10 @@ cmd_flash_sd() {
     (cd "$img" && sudo ./mksdcard.sh "$dev")
 }
 
+#
 # Cross-check the kit's rootless /rodata image against the real dm-crypt:
 # map it on the host exactly as the gateway does and look for SquashFS.
+#
 cmd_verify_rodata() {
     need_source
     local img="${1:-}" key="${2:-$SRC_HOST/som-external/board/configs-common/keys/key-fs.bin}"

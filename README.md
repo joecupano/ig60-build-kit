@@ -1,7 +1,8 @@
 # IG60 Build Kit
 
-Builds Ezurio Summit Linux 13.65.0.7 images for the Sentrius IG60 inside an
+Builds Ezurio Summit Linux images for the Sentrius IG60 inside an
 Ubuntu 22.04 Podman container. No operating-system build knowledge needed.
+(Default image built is 13.65.0.7)
 
 Full documentation: Appendix A of the *Ezurio Sentrius IG60 Developer Guide*.
 
@@ -81,4 +82,3 @@ whether to continue. Unattended runs stop unless given `--allow-dev-keys`.
 | `overlay/` | Files copied onto the gateway, by path |
 | `scripts/kit-build.sh` | Build steps run inside the container |
 | `work/`, `dl/`, `dist/`, `ccache/` | Created by the kit: source, download cache, finished images, compiler cache |
->>>>>>> 1bef4b6 (Initial)
