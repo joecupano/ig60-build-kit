@@ -1,6 +1,3 @@
-<<<<<<< HEAD
-# ig60-build-kit
-=======
 # IG60 Build Kit
 
 Builds Ezurio Summit Linux 13.65.0.7 images for the Sentrius IG60 inside an
