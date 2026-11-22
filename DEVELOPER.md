@@ -1,6 +1,6 @@
 # Ezurio Sentrius IG60 Developer Guide
 
-Oct 23, 2026 · @Joe
+Oct 23, 2026 · Joe Cupano
 
 ## Start here
 
@@ -70,6 +70,8 @@ Read the sections in order the first time through. Each one builds on the vocabu
     - Common problems · Glossary · Sources
 
 **Appendix A. IG60 Build Kit**: the section 6 build packaged as one command, `ig60`, for application developers
+
+**Appendix B. Inside the IG60**: the software stack from NAND flash up to your apps, and the key that protects each layer.
 
 ## 1. Preparation
 
@@ -1407,3 +1409,78 @@ If any Ezurio development key would still be used, `ig60 build` lists it and ask
 - **Mirror the source.** Point `IG60_MANIFEST_URL` at your own mirror of the Ezurio repositories, and archive `dl/`, so that builds keep working if upstream sites change (see “Keep your own copy” in section 6). This matters because Ezurio archived the IG60 release repository in July 2026.
 - **Add a profile** for any option set your team reuses: create `profiles/<name>.conf` with one `BR2_...=y` line per option, and document it here.
 - **Own the keys.** Generate production keys in an HSM or KMS, keep an offline backup of the update-signing key, and give the build host only the certificates plus `IG60_SIGN_CMD`. Agree with Ezurio how `key-fs.bin` and the secure-boot key are provisioned before the first production build; the signing and key security briefing lists the open questions.
+
+## Appendix B. Inside the IG60: the software stack
+
+An IG60 boots from the bottom up, and each layer is loaded and checked by the one below it, from the processor's boot ROM to your Python app. This appendix shows what lives where, what you can change, and which key protects each layer. Details are for Summit Linux 13.65.0.7 on the 256 MB IG60 (`som60x2` in Ezurio's update description).
+
+&#91;embedded content: IG60 software stack · 8 layers, processor to apps\]
+
+Read it from the bottom: each layer is loaded by the one beneath it, and everything from the root filesystem down is read-only on a running gateway.
+
+### NAND flash layout
+
+The 512 MB NAND chip is raw flash: it has bad blocks and wears out, so it is not used like a disk. It is split twice. First into **MTD partitions**, fixed regions the bootloaders read directly:
+
+| Partition | Size | Holds |
+| --- | --- | --- |
+| `u-boot-spl` | 128 KiB | `boot.bin`, the first-stage loader the boot ROM reads |
+| `u-boot` | 512 KiB | `u-boot.itb`, the full U-Boot |
+| `u-boot-env-a`, `u-boot-env-b` | 128 KiB each | U-Boot settings such as `bootside`, kept twice for safety |
+| `ubi` | 508 MiB | Everything else, managed by UBI |
+
+Then **UBI**, a layer that spreads wear and hides bad blocks, divides the `ubi` partition into named volumes. The 13.65 layout:
+
+| Volume | Size | Holds |
+| --- | --- | --- |
+| `kernel_a`, `kernel_b` | 12 MiB each | `kernel.itb` for side A and side B |
+| `rootfs_a`, `rootfs_b` | 176 MiB each | The read-only root filesystem for each side |
+| `rootfs_data_a`, `rootfs_data_b` | 20 MiB each | Writable data belonging to that side (`/data`) |
+| `perm` | 67.2 MiB | Data that survives updates (`/perm`, the system journal) |
+
+Summit Linux 12.x used a different layout, with separate `rodata` and `ig` (`/gg`) volumes. Moving a 12.x unit to 13.65 therefore needs the `complete` collection, which repartitions and wipes the NAND (section 7).
+
+### Boot chain, A/B sides, kernel and root filesystem
+
+1. **Boot ROM.** Code inside the SAMA5D36 reads `boot.bin` from `u-boot-spl`. On a unit provisioned for secure boot, the ROM first checks it with a customer key programmed into the processor (Ezurio's provisioning; see the signing and key security briefing).
+2. **U-Boot SPL** is small enough to run from on-chip memory. It starts the DRAM, then loads and verifies U-Boot.
+3. **U-Boot** reads `bootside` from its environment and picks side A (`kernel_a` + `rootfs_a`) or side B. It checks the kernel image's signature against a key built into U-Boot. Its device tree also carries the key that later opens `/rodata`, which it passes to the kernel.
+4. **The kernel** (Linux 6.12) is `kernel.itb`, a FIT image holding the kernel and its device tree, signed together. It brings up UBI, the radios, device-mapper and the key ring used for `/rodata`.
+5. **The root filesystem** is a read-only SquashFS, mounted through **dm-verity** (`/dev/dm-0`, named `vroot`). Every block is checked against a hash tree when read, so one changed byte makes the read fail. That is why a kernel and its root filesystem are always flashed together, and why nothing under `/` can be changed on a running gateway: apps go in through a build (the kit's overlay) or onto writable storage.
+6. **`/rodata`** is a file inside the root filesystem, `/etc/rodata/rodata.img`. At boot `mount_rodata.service` attaches it to a loop device, opens it with dm-crypt (`aes-xts-plain64`) using the key from the kernel's key ring, and mounts the SquashFS inside at `/rodata`. It holds the REST server certificates and `update.pem`, the certificate gateways check updates against.
+
+**A/B updates.** `fw_update` writes the side that is not running, then flips `bootside`. If the new side fails, the old side is still intact (section 5).
+
+### Writable storage, services and your apps
+
+Everything that changes at run time lives off the root filesystem:
+
+| Mount | Backed by | Survives an A/B update? | Used for |
+| --- | --- | --- | --- |
+| `/data` | UBIFS on `rootfs_data_a` or `_b` | No: erased when that side is rewritten | Settings for the running image |
+| `/perm` | UBIFS on `perm` | Yes (only `complete` wipes it) | System journal, persistent device data |
+| `/var`, `/tmp`, `/run` | RAM (tmpfs) | No: gone at every reboot | Runtime files and logs, kept off the flash |
+| `/run/media/mmcblk0p1` | SD card, dm-crypt (`sdcard`) + f2fs | Yes | Greengrass, Java's `modules` file (`jdk/`), swap |
+
+Two choices keep the image inside 512 MB of NAND: bulky software (Java, Greengrass) goes on the SD card, and `/var` lives in RAM so logs do not wear the flash.
+
+On top of that:
+
+- **systemd** starts every service. `mount_rodata.service` runs early, and services that need `/rodata` wait for it.
+- **swupdate**, behind `fw_update`, checks each update's hardware revision, collection (`main-a/b`, `full-a/b`, `complete`) and, in build-kit images, its signature against `/rodata/public/ssl/misc/update.pem`.
+- **Networking and radios:** NetworkManager for Ethernet, Wi-Fi and LTE; BlueZ for the 88W8997's Bluetooth (`hci0`); the BL654 on a serial port, or as `hci1` with HCI firmware (sections 2 and 5).
+- **Your apps:** Python apps baked into the root filesystem through the kit's overlay (Appendix A), and Greengrass components running under the Java nucleus on the SD card (section 8).
+
+### How each layer is updated and protected
+
+Each layer is only as trustworthy as the key that protects it. The build kit controls the update-signing key and the certificate in `/rodata`; the bottom three keys come from Ezurio's production provisioning.
+
+| Layer | Updated by | Protected by | Key it depends on |
+| --- | --- | --- | --- |
+| U-Boot SPL, U-Boot | `full-a/b` or `complete` (rarely) | Secure boot in the processor's ROM | Customer key programmed into the processor (Ezurio provisioning) |
+| Kernel + root filesystem | `main-a/b` through `fw_update` (routine) | Signed FIT image + dm-verity | Key built into U-Boot (named `dev` in stock builds) |
+| `/rodata` | Ships inside the root filesystem | dm-crypt | `key-fs.bin`, also stored in U-Boot's device tree |
+| The update package (`.swu`) | n/a | swupdate signature check (build-kit images) | Your update-signing key; its certificate is in `/rodata` |
+| SD card | Your own provisioning | dm-crypt | Device key; source not yet traced |
+
+In stock builds from Ezurio's public source, most of the keys in the last column are Ezurio's published development keys. Appendix A's “Use your own keys and signed updates” recipe replaces the ones the kit can; the signing and key security briefing covers the rest.
