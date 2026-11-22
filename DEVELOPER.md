@@ -1,6 +1,6 @@
 # Ezurio Sentrius IG60 Developer Guide
 
-Oct 23, 2026 · Joe Cupano
+Oct 23, 2026 · @Joe
 
 ## Start here
 
@@ -855,6 +855,26 @@ sudo -E java -Droot="/run/media/mmcblk0p1/greengrass/v2" -Dlog.store=FILE \
 
 `--provision true` creates the AWS IoT thing, its certificate and policies. `--deploy-dev-tools true` adds the Greengrass CLI for local testing. After installing, unset the AWS credentials: from now on the IG60 authenticates with its own X.509 certificate. The device appears in the AWS console under *IoT Greengrass → Core devices*.
 
+### Your Python component, from code to fleet
+
+A Greengrass app has two halves. The **image** carries the runtime and the Python modules your code imports; the **component** (your code and its recipe) is deployed by Greengrass and is never baked into the image. That split is what lets you update the app without reflashing.
+
+1. **Image, once (platform owner).** Set `PROFILES="base greengrass"` in the build kit's `kit.conf` (Appendix A). The profile adds Java, `sudo`, the Java split onto the SD card, and the AWS IoT Device SDK for Python (`BR2_PACKAGE_PYTHON_AWSIOTSDK`, which provides `awsiot.greengrasscoreipc`). Add any other module your code imports with `ig60 add-python <name>` (`ig60 search <word>` if unsure), then build, check and install the image (section 7, or an A/B update from section 5).
+2. **Gateway, once per unit.** Put Java's `modules` file on the SD card and install the nucleus, as in “Get Greengrass V2 onto the IG60” above.
+3. **Write the component** on your PC in this layout, which `greengrass-cli` expects:
+
+```text
+~/gg/
+  recipes/com.example.MyApp-1.0.0.yaml
+  artifacts/com.example.MyApp/1.0.0/main.py
+```
+
+4. **Test it on one gateway.** Copy the folder over (`scp -r ~/gg root@<gateway-ip>:~/`), deploy it locally with `greengrass-cli deployment create`, and watch its log, as in the example below.
+5. **Release it.** Upload the artifact to S3, register the component version and deploy it to the thing group (“Manage the fleet” below).
+6. **Update it.** Raise `ComponentVersion`, put the new artifact under the new version's folder, and repeat steps 4 and 5. If a deployment fails, Greengrass rolls the device back to the previous version.
+
+Import only the standard library and modules that are in the image. Do not install packages from the recipe with `pip`: it may not be on the gateway, and it cannot build compiled packages such as `awscrt`. When new code needs a new module, add it with `ig60 add-python`, rebuild, and roll the image out with `fw_update` **before** you deploy the component version that uses it.
+
 ### Example: publish IG60 data through Greengrass
 
 This component publishes basic gateway health every 30 seconds to the topic `ig60/<thing name>/telemetry`. Replace the readings with your Bluetooth sensor data once it works.
@@ -1210,7 +1230,7 @@ It is written for developers who build Python or Greengrass V2 applications for 
 | `keys/` | Your update-signing certificate and key, and REST server certificates, used in place of Ezurio's development keys. Never stored in Git; `keys/README.md` explains each file | Platform owner only |
 | `overlay/` | Files that will appear on the gateway, at the same path (for example `overlay/opt/myapp/app.py` becomes `/opt/myapp/app.py`) | Through `ig60 add-file`, or by hand |
 | `profiles/base.conf` | Options applied to every build: Python 3 and pyserial | Platform owner only |
-| `profiles/greengrass.conf` | Greengrass V2 prerequisites: Ezurio's summit-openjdk-ggv2 option plus `sudo` and a Java runtime | Platform owner only |
+| `profiles/greengrass.conf` | Greengrass V2 prerequisites, including the AWS IoT Device SDK for Python: Ezurio's summit-openjdk-ggv2 option plus `sudo` and a Java runtime | Platform owner only |
 | `profiles/ccache.conf` | Compiler cache: rebuilds of code already compiled once are much faster. On by default (`PROFILES="base ccache"`) | Platform owner only |
 | `Containerfile` | Recipe for the Ubuntu 22.04 build container | Platform owner only |
 | `scripts/kit-build.sh` | Build steps that run inside the container | Platform owner only |
@@ -1300,7 +1320,7 @@ Use the unit file shown in “Make it permanent” in section 4. Check first tha
 PROFILES="base greengrass"
 ```
 
-The profile adds `sudo` and the OpenJDK Java runtime, which the Greengrass nucleus needs, and turns on Ezurio's summit-openjdk-ggv2 option (BR2\_SUMMIT\_OPENJDK\_GGV2). That option splits Java's large 'modules' file out of the root filesystem during the build so it can live on the SD card, as section 8 requires. If this release lacks one of them, `ig60 build` stops with a clear message before building. Greengrass itself is still installed onto the SD card after flashing, as in “Get Greengrass V2 onto the IG60” in section 8. The split-out Java file arrives as openjdk.tar.gz inside the release tarball, not inside ig60ll.swu, so ig60 dist keeps the whole tarball.
+The profile adds `sudo` and the OpenJDK Java runtime, which the Greengrass nucleus needs, and turns on Ezurio's summit-openjdk-ggv2 option (BR2\_SUMMIT\_OPENJDK\_GGV2). That option splits Java's large 'modules' file out of the root filesystem during the build so it can live on the SD card, as section 8 requires. If this release lacks one of them, `ig60 build` stops with a clear message before building. Greengrass itself is still installed onto the SD card after flashing, as in “Get Greengrass V2 onto the IG60” in section 8. The split-out Java file arrives as openjdk.tar.gz inside the release tarball, not inside ig60ll.swu, so ig60 dist keeps the whole tarball. The profile also adds the AWS IoT Device SDK for Python (BR2\_PACKAGE\_PYTHON\_AWSIOTSDK), which Greengrass components use to talk to the nucleus. For the whole path from code to a deployed component, see “Your Python component, from code to fleet” in section 8.
 
 **Put the image on a developer SD card.** Insert the card, find its name with `lsblk` (for example `/dev/sdb`), then:
 
