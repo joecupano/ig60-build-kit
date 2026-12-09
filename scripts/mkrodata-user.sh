@@ -46,7 +46,8 @@ cleanup_fail() { echo "mkrodata-user: ${1}" >&2; rm -f "${RODATA_IMG}" "${RODATA
 # Use the kit's own keys (keys/ in the kit folder) in place of Ezurio's
 # development keys where present. key-fs.bin stays Ezurio's for now: the
 # gateway must hold the same key to open /rodata (see keys/README.md).
-KIT_KEYS=/kit/keys
+KIT_ROOT="${KIT_ROOT:-/kit}"
+KIT_KEYS="$KIT_ROOT/keys"
 if [ -f "${KIT_KEYS}/update_signing.crt" ]; then
   UPDATE_PUB_CERT="${KIT_KEYS}/update_signing.crt"
   echo "mkrodata-user: update certificate from keys/update_signing.crt"
@@ -92,15 +93,15 @@ RODATA_SIZE=$(stat -c %b "${RODATA_SQUASHFS}")
 RODATA_SIZE=$(((RODATA_SIZE + 1) * 512))
 
 if [ -f "${KEY_BIN}" ]; then
-  /usr/bin/python3 /kit/scripts/xts-encrypt.py --key-file "${KEY_BIN}" "${RODATA_SQUASHFS}" "${RODATA_IMG}" "${RODATA_SIZE}" \
+  /usr/bin/python3 "$KIT_ROOT/scripts/xts"-encrypt.py --key-file "${KEY_BIN}" "${RODATA_SQUASHFS}" "${RODATA_IMG}" "${RODATA_SIZE}" \
     || cleanup_fail "Failed to encrypt the SquashFS image"
 else
-  /usr/bin/python3 /kit/scripts/xts-encrypt.py --key-string "${KEY_BIN}" "${RODATA_SQUASHFS}" "${RODATA_IMG}" "${RODATA_SIZE}" \
+  /usr/bin/python3 "$KIT_ROOT/scripts/xts"-encrypt.py --key-string "${KEY_BIN}" "${RODATA_SQUASHFS}" "${RODATA_IMG}" "${RODATA_SIZE}" \
     || cleanup_fail "Failed to encrypt the SquashFS image"
 fi
 
 rm -f "${RODATA_SQUASHFS}"
 rm -rf "${RODATA_MNT_DIR}"
 # Keep a copy for "ig60 verify-rodata"; Ezurio's script works in a temp dir.
-mkdir -p /kit/work/rodata && cp -f "${RODATA_IMG}" /kit/work/rodata/rodata.img
+mkdir -p "$KIT_ROOT/work/rodata" && cp -f "${RODATA_IMG}" "$KIT_ROOT/work/rodata/rodata.img"
 echo "Successfully created factory data in ${RODATA_IMG} (IG60 Build Kit, rootless)"

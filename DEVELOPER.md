@@ -33,7 +33,7 @@ Read the sections in order the first time through. Each one builds on the vocabu
    - Routine OS updates (A/B)
    - BL654: smartBASIC apps and firmware
    - BL654: replace smartBASIC with a Zephyr HCI controller
-6. **Compiling the Operating System from Source using Ubuntu 24.04 and Containers with Podman**
+6. **Compiling the Operating System from Source on Ubuntu 22.04 or 24.04**
    - What a container is, and why you need one
    - Choose your build host
    - Install Podman and create the folders
@@ -79,14 +79,17 @@ Identify your unit and gather your kit before you power anything up.
 
 ### Which IG60 do you have?
 
-The part number on the label tells you two things: whether the unit has an LTE modem, and which software it shipped with. The hardware inside every model is otherwise the same, and all four are now Not Recommended for New Design (NRND) ([Ezurio product page](https://www.ezurio.com/iot-devices/bluetooth-iot-devices/sentrius-ig60-bl654-and-ig60-bl654-lte-wireless-iot-gateway)).
+The part number on the label tells you two things: whether the unit has an LTE modem, and which software it shipped with. The hardware inside the four BL654 models is otherwise the same, and they are Not Recommended for New Design (NRND) ([Ezurio product page](https://www.ezurio.com/iot-devices/bluetooth-iot-devices/sentrius-ig60-bl654-and-ig60-bl654-lte-wireless-iot-gateway)).
 
 | Part number | Model | Shipped software |
 | --- | --- | --- |
+| 455-00006 | IG60 Gateway Starter Kit Linux | Linux. **The test target for this project** (see below) |
 | 455-00076 | IG60-BL654 | Laird Linux (now called Summit Linux) |
 | 455-00081 | IG60-BL654 | AWS IoT Greengrass edition |
 | 455-00088 | IG60-BL654-LTE | Laird Linux, LTE Cat-1 modem |
 | 455-00089 | IG60-BL654-LTE | AWS IoT Greengrass edition, LTE Cat-1 modem |
+
+DigiKey lists 455-00006 with Bluetooth 4.2, where the BL654 models list Bluetooth 5.0, so do not assume it matches them exactly. This project tests builds first on the 455-00006 starter kit, which as far as we know has no secure boot lock down. Final production builds will target IG60 models that support secure boot, so confirm with Ezurio which part numbers those are, and verify signing and key handling (Appendix A, Appendix B) on them before release.
 
 The "LL" (Laird Linux) units are the developer-friendly ones. A Greengrass-edition unit can be reflashed to Summit Linux, which is what the rest of this guide assumes.
 
@@ -96,7 +99,7 @@ The "LL" (Laird Linux) units are the developer-friendly ones. A Greengrass-editi
 - A microSD card (2 GB or larger) for the developer image.
 - A USB-to-USB null-modem cable for the serial console: FTDI USB NMC-2.5M (DigiKey 768-1076-ND, about $35). It has a USB-A plug with a built-in FTDI FT232R serial chip at each end, so it replaces the old two-adapter-plus-DB-9 setup. One end goes into the IG60's USB port, the other into your laptop's USB-A port. For a USB-C-only laptop, add a USB-C (male) to USB-A (female) adapter on the laptop end only; the IG60 end must stay USB-A. On Amazon, search for "FTDI USB NMC-2.5M USB to USB null modem cable" and check that the listing names FTDI and the FT232R chip. Do not buy a plain USB-A-to-A cable or a "USB data transfer / easy transfer / bridge" cable: neither is a serial cable, and a plain A-to-A cable can short the two USB power supplies together.
 - An Ethernet cable and a network with DHCP.
-- A build host running Ubuntu 24.04 on x86-64: a dedicated server, or a Windows PC with WSL2. Section 6 sets it up with Podman.
+- A build host running Ubuntu 22.04 or 24.04 on x86-64: a dedicated server, a virtual machine, or a Windows PC with WSL2. On 22.04 the build runs natively; on 24.04 it runs in a Podman container. Section 6 sets up either.
 
 ## 2. Hardware
 
@@ -395,9 +398,9 @@ ls /sys/class/bluetooth/        # expect hci0 (88W8997) and hci1 (BL654)
 
 **Before you do this,** note that going back to smartBASIC needs the BL654IG firmware from Ezurio support. Ask for that file first and keep it.
 
-## 6. Compiling the Operating System from Source using Ubuntu 24.04 and Containers with Podman
+## 6. Compiling the Operating System from Source on Ubuntu 22.04 or 24.04
 
-All IG60 images in this guide are built from **Ezurio IG60 Summit Linux 13.65.0.7** ([release LRD-REL-13.65.0.7](https://github.com/Ezurio/IG60-Summit-Linux-Release-Packages/releases/tag/LRD-REL-13.65.0.7)). The build runs on an **Ubuntu 24.04 x86-64** host, either a dedicated server or Ubuntu 24.04 under WSL2 on Windows, inside a Podman container that holds Ubuntu 22.04, the environment Ezurio's instructions assume.
+All IG60 images in this guide are built from **Ezurio IG60 Summit Linux 13.65.0.7** ([release LRD-REL-13.65.0.7](https://github.com/Ezurio/IG60-Summit-Linux-Release-Packages/releases/tag/LRD-REL-13.65.0.7)). The build runs on an **x86-64** host with **Ubuntu 22.04** or **Ubuntu 24.04**: a dedicated server, a virtual machine, or Ubuntu under WSL2 on Windows. Ubuntu 22.04 is the environment Ezurio's instructions assume, so a 22.04 host builds **natively, with no container** (the machine is assumed to be dedicated to building Summit Linux; containers on 22.04 are deprecated). A 24.04 host builds inside a Podman container that holds Ubuntu 22.04. **The container and Podman subsections below apply to Ubuntu 24.04 only.** On 22.04, run `./ig60 setup`, which installs the build packages with `apt`.
 
 One build produces the whole image: bootloaders, kernel, root filesystem and the update package. The first build downloads and compiles everything, so it takes hours; later builds reuse the download cache and finish much faster. No prior container experience is assumed; follow the subsections in order.
 
@@ -421,9 +424,9 @@ Three words you will meet:
 
 ### Choose your build host
 
-Both supported hosts run the same Podman steps below. They differ only in setup, and in how you reach SD cards and gateways.
+Supported hosts are Ubuntu 22.04 (native build) and Ubuntu 24.04 (Podman build), each as a dedicated server, a virtual machine, or under WSL2 on a Windows PC. They differ in setup, and in how you reach SD cards and gateways.
 
-|  | Dedicated Ubuntu 24.04 server | Ubuntu 24.04 under WSL2 |
+|  | Dedicated server or VM (Ubuntu 22.04 or 24.04) | Ubuntu 22.04 or 24.04 under WSL2 |
 | --- | --- | --- |
 | Best for | Shared team builds, long or nightly builds | A developer's Windows PC |
 | CPU architecture | x86-64 | x86-64 (an Arm-based Windows PC will not work) |
@@ -431,13 +434,13 @@ Both supported hosts run the same Podman steps below. They differ only in setup,
 | Serving `ig60ll.swu` to gateways | Any web server on the LAN | Gateways cannot reach WSL2 by default: copy to a USB stick, or enable mirrored networking (Windows 11) |
 | Long builds | Run in `tmux` over SSH | Keep Windows awake: sleep stops the build |
 
-**Requirements for either host.** Ubuntu 24.04 on **x86-64**: `uname -m` must print `x86_64`, because Ezurio's prebuilt Bootlin cross-compiler is an x86-64 Linux program. Allow at least 50 GB of free disk for one release; 16 GB of RAM is recommended. Your user must be able to run rootless containers: `grep "^$USER:" /etc/subuid /etc/subgid` must print two lines.
+**Requirements for any host.** Ubuntu 22.04 or 24.04 on **x86-64**: `uname -m` must print `x86_64`, because Ezurio's prebuilt Bootlin cross-compiler is an x86-64 Linux program. Allow at least 50 GB of free disk for one release; 16 GB of RAM is recommended. On Ubuntu 24.04 your user must also be able to run rootless containers: `grep "^$USER:" /etc/subuid /etc/subgid` must print two lines.
 
-**Dedicated server.** Install Ubuntu 24.04 Server (x86-64), create a normal user account for building, and connect over SSH. Do all build work in that user's home folder.
+**Dedicated server or virtual machine.** Install Ubuntu 22.04 or 24.04 Server (x86-64), create a normal user account for building, and connect over SSH. Do all build work in that user's home folder.
 
 **WSL2.** On the Windows PC:
 
-1. In PowerShell as administrator, install Ubuntu 24.04 and confirm it runs under WSL version 2:
+1. In PowerShell as administrator, install Ubuntu 22.04 or 24.04 (use `Ubuntu-22.04` in place of `Ubuntu-24.04` below) and confirm it runs under WSL version 2:
 
 ```powershell
 wsl --install -d Ubuntu-24.04
@@ -453,12 +456,12 @@ processors=8
 ```
 
 3. In Ubuntu, confirm systemd is on: `/etc/wsl.conf` should contain `[boot]` followed by `systemd=true`. Add it if missing, then run `wsl --shutdown` from PowerShell.
-4. **Keep everything on the Linux side.** Create `~/ig60` in your Ubuntu home folder, never under `/mnt/c`. Builds on the Windows drive are much slower and fail on Linux file permissions and case-sensitive names. Windows can still open your files at `\\wsl.localhost\Ubuntu-24.04\home\<user>\ig60`, the easy way to copy `ig60ll.swu` to a USB stick.
+4. **Keep everything on the Linux side, in your Ubuntu home folder.** Create `~/ig60` in your Ubuntu home folder, never under `/mnt/c`. Builds on the Windows drive are much slower and fail on Linux file permissions and case-sensitive names. Windows can still open your files at `\\wsl.localhost\Ubuntu-24.04\home\<user>\ig60`, the easy way to copy `ig60ll.swu` to a USB stick.
 5. **SD cards (optional).** WSL2 cannot see USB card readers on its own. Install [usbipd-win](https://github.com/dorssel/usbipd-win), then in PowerShell as administrator run `usbipd list`, `usbipd bind --busid <id>` and `usbipd attach --wsl --busid <id>`. Check with `lsblk` in Ubuntu. If the card does not appear, write it from a Linux machine instead.
 
 ### Install Podman and create the folders
 
-On the Ubuntu 24.04 build host (server or WSL2):
+On the Ubuntu 24.04 build host (server, VM or WSL2; skip this on Ubuntu 22.04):
 
 ```bash
 sudo apt update
@@ -1160,7 +1163,7 @@ The console shows each IG60's job status as queued, in progress, succeeded or fa
 | `usb0` missing on an LTE model | Modem is powered off by default | `echo 0 > /sys/devices/platform/gpio/lte_on/value` |
 | SoftAP clients drop every 30 minutes | Adaptive World Mode re-scans for the regulatory domain | Set the regulatory domain explicitly, or disable the `adaptive_ww` service, when hosting an AP |
 | `ImportError` in Python | Module not in the image | Enable it in Buildroot (“Make it permanent” in section 4; “Change the configuration” in section 6) rather than hand-copying |
-| Build fails on Ubuntu 24.04 | Host tools newer than the BSP expects | Build inside the Podman container (section 6) |
+| Build fails on Ubuntu 24.04 | Host tools newer than the BSP expects | Build inside the Podman container (section 6), which `ig60` does for you on 24.04. On Ubuntu 22.04 no container is needed |
 | `fw_update` fails with a signature error | The gateway runs a kit image with signed updates on, and the package is unsigned or signed with another key | Sign it with your key (`ig60 sign-swu`) and check with `ig60 verify-swu` (Appendix A) |
 
 To check the Wi-Fi radio's driver, firmware version and country code: `cat /sys/class/ieee80211/phy0/device/lrd/info`.
@@ -1205,9 +1208,9 @@ To check the Wi-Fi radio's driver, firmware version and country code: `cat /sys/
 
 ## Appendix A. IG60 Build Kit
 
-The IG60 Build Kit packages section 6 into one command, `ig60`, so that you can produce a custom IG60 operating system image without learning how operating systems are built. You tell the kit *what* you want on the gateway (Python modules, your app's files, Greengrass prerequisites); the kit handles the container, the source download, Buildroot and the image files.
+The IG60 Build Kit packages section 6 into one command, `ig60`, so that you can produce a custom IG60 operating system image without learning how operating systems are built. You tell the kit *what* you want on the gateway (Python modules, your app's files, Greengrass prerequisites); the kit handles the build environment (a container on Ubuntu 24.04, the host itself on 22.04), the source download, Buildroot and the image files.
 
-It is written for developers who build Python or Greengrass V2 applications for the IG60. You need an Ubuntu 24.04 x86-64 build host (a server, or WSL2 on Windows), an internet connection and about 50 GB of free disk. You do not need to know Buildroot, the kernel or containers.
+It is written for developers who build Python or Greengrass V2 applications for the IG60. You need an Ubuntu 22.04 or 24.04 x86-64 build host (a server, a virtual machine, or WSL2 on Windows), an internet connection and about 50 GB of free disk. You do not need to know Buildroot, the kernel or containers.
 
 ### When you need the kit, and when you don't
 
@@ -1232,8 +1235,9 @@ It is written for developers who build Python or Greengrass V2 applications for 
 | `profiles/base.conf` | Options applied to every build: Python 3 and pyserial | Platform owner only |
 | `profiles/greengrass.conf` | Greengrass V2 prerequisites, including the AWS IoT Device SDK for Python: Ezurio's summit-openjdk-ggv2 option plus `sudo` and a Java runtime | Platform owner only |
 | `profiles/ccache.conf` | Compiler cache: rebuilds of code already compiled once are much faster. On by default (`PROFILES="base ccache"`) | Platform owner only |
-| `Containerfile` | Recipe for the Ubuntu 22.04 build container | Platform owner only |
-| `scripts/kit-build.sh` | Build steps that run inside the container | Platform owner only |
+| `Containerfile` | Recipe for the Ubuntu 22.04 build container (24.04 hosts only) | Platform owner only |
+| `scripts/build-packages.txt` | Packages the build needs (used by the container and by native 22.04 setup) | Platform owner only |
+| `scripts/kit-build.sh` | Build steps (inside the container on 24.04, on the host on 22.04) | Platform owner only |
 | `scripts/mkrodata-user.sh`, `scripts/xts-encrypt.py`, `scripts/bin/sudo` | Rootless stand-in for Ezurio's root-only `mkrodata.sh`: builds the NAND image's encrypted /rodata without a loop device or dm-crypt | Platform owner only, when a new release changes `mkrodata.sh` |
 | `work/`, `dl/`, `dist/` | Created by the kit: source code, download cache, finished images | Never; not stored in Git |
 | `ccache/` | Created by the kit: the compiler cache (up to 50 GB). Kept by `ig60 clean`; delete the folder to empty it | Never; not stored in Git |
@@ -1242,7 +1246,7 @@ It is written for developers who build Python or Greengrass V2 applications for 
 
 You never run Buildroot yourself, but knowing the order of events helps when something goes wrong.
 
-1. **`ig60 setup`** builds a container image holding Ubuntu 22.04 and the build tools (see section 6 for what a container is).
+1. **`ig60 setup`** prepares the build environment. On Ubuntu 24.04 it builds a container image holding Ubuntu 22.04 and the build tools (see section 6 for what a container is). On Ubuntu 22.04 it installs the same build tools on the host with `apt` (it asks for `sudo`) and builds natively, with no container.
 2. **`ig60 fetch`** downloads the Summit Linux source for the release in `kit.conf` into `work/`.
 3. **`ig60 build`**, the first time for each target, runs Ezurio's own build unchanged. This is the slow step (hours) and creates the standard configuration.
 4. The kit then **adds your changes on top**: the options from the active profiles and `packages.conf`, and your `overlay/` folder (added alongside Ezurio's own overlay, not replacing it).
@@ -1251,7 +1255,7 @@ You never run Buildroot yourself, but knowing the order of events helps when som
 
 Before building, the kit checks that every option you asked for exists in this Summit Linux release. After configuring, it warns if Buildroot dropped one because of a missing dependency.
 
-`ig60 setup`, `ig60 fetch` and `ig60 build` also stop at once on a host that cannot build: one that is not x86-64, one without rootless Podman ids, or a WSL2 setup with the kit on the Windows drive. A host other than Ubuntu 24.04 gets a warning.
+`ig60 setup`, `ig60 fetch` and `ig60 build` also stop at once on a host that cannot build: one that is not x86-64, a 24.04 host without rootless Podman ids, or a WSL2 setup with the kit on the Windows drive. A host other than Ubuntu 22.04 or 24.04 gets a warning.
 
 Two things the kit does for you that a hand-run build in section 6 does not. It passes the release number to Ezurio's build (`VERSION` and `BR2_SUMMIT_BUILD_VERSION`), so images are named `...-summit-13.65.0.7...` rather than `0.13.0.0`. And it builds the NAND image's encrypted `/rodata` without root: Ezurio's `mkrodata.sh` needs a loop device and dm-crypt, so the kit catches that one call and runs `scripts/mkrodata-user.sh`, which follows the same steps and does the dm-crypt `aes-xts-plain64` encryption in Python. If a new Summit Linux release changes `mkrodata.sh`, the kit stops with a message rather than guess.
 
@@ -1259,21 +1263,21 @@ It also secures the update path, which Ezurio's defaults leave open (their devel
 
 ### Install the kit (one time)
 
-1. Install Podman and confirm containers work:
+1. **Ubuntu 24.04 only** (skip on 22.04, which builds natively): install Podman and confirm containers work:
 
 ```bash
 sudo apt update && sudo apt install -y podman
 podman run --rm docker.io/library/hello-world
 ```
 
-2. Get the kit from your team's Git repository (or unzip `ig60-build-kit.zip`) into your home folder, then check the host: x86-64, Ubuntu 24.04, rootless Podman and, on WSL2, that the kit is not under /mnt/c:
+2. Get the kit from your team's Git repository (or unzip `ig60-build-kit.zip`) into your home folder, then check the host: x86-64, Ubuntu 22.04 or 24.04, on 24.04 rootless Podman and, on WSL2, that the kit is not under /mnt/c:
 
 ```bash
 cd ~/ig60-build-kit
 ./ig60 doctor
 ```
 
-3. Build the container and download the source:
+3. Prepare the build environment (on 22.04 this installs packages with `sudo`) and download the source:
 
 ```bash
 ./ig60 setup     # a few minutes
@@ -1367,8 +1371,8 @@ If any Ezurio development key would still be used, `ig60 build` lists it and ask
 
 | Command | What it does |
 | --- | --- |
-| `ig60 doctor` | Checks the host (x86-64, Ubuntu 24.04, rootless Podman ids, and on WSL2 that the kit is not on the Windows drive), Podman, the build image, the source and free disk space |
-| `ig60 setup` | Builds the Ubuntu 22.04 build container (one time) |
+| `ig60 doctor` | Checks the host (x86-64, Ubuntu 22.04 or 24.04, and on WSL2 that the kit is not on the Windows drive). On 24.04 also rootless Podman ids, Podman and the build image; on 22.04 the installed build packages. Then the source and free disk space |
+| `ig60 setup` | One time: on 24.04 builds the Ubuntu 22.04 build container; on 22.04 installs the build packages on the host |
 | `ig60 fetch` | Downloads the Summit Linux source for the release in `kit.conf` |
 | `ig60 add-python <name>` | Adds a packaged Python module, for example `paho-mqtt` |
 | `ig60 add-package <OPTION>` | Adds any Buildroot option, for example `BR2_PACKAGE_HTOP` |
@@ -1385,7 +1389,7 @@ If any Ezurio development key would still be used, `ig60 build` lists it and ask
 | `ig60 verify-swu [swu] [cert]` | Checks that `ig60ll.swu` is signed by your key and that every image matches its SHA-256 |
 | `ig60 sign-swu` | Signs `ig60ll.swu` again (a NAND build does this for you) |
 | `ig60 keys-init [name]` | Creates a lab key set in `keys/`; never overwrites existing keys |
-| `ig60 shell` | Opens a shell inside the build container |
+| `ig60 shell` | Opens a shell in the build environment (inside the container on 24.04) |
 | `ig60 menuconfig [sd\|nand]` | Advanced: Buildroot's menu. Changes are lost on clean; keep them with `add-package` |
 | `ig60 clean [sd\|nand\|all]` | Deletes build output; `all` also deletes the source (downloads are kept) |
 

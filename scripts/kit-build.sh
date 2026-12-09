@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Runs INSIDE the build container. Called by "ig60 build".
+# Runs in the build environment (the container on Ubuntu 24.04, the host itself on 22.04). Called by "ig60 build".
 # Usage: kit-build.sh <buildroot-target> <fragment-file>
 #   buildroot-target: ig60llsd (SD image) or ig60ll (NAND image)
 set -euo pipefail
 
 TARGET="$1"
 FRAGMENT="$2"
-SRC="/kit/work/ig60_${IG60_RELEASE:?}"
-OVERLAY="/kit/overlay"
+KIT_ROOT="${KIT_ROOT:-/kit}"   # /kit in the container, the kit folder on a native host
+SRC="$KIT_ROOT/work/ig60_${IG60_RELEASE:?}"
+OVERLAY="$KIT_ROOT/overlay"
 # Kit stand-ins come first on PATH. scripts/bin/sudo catches Ezurio's
 # "sudo ./mkrodata.sh" (root-only: loop device + dm-crypt) and runs the kit's
 # rootless version. Buildroot keeps this PATH for its post-build scripts.
-export PATH="/kit/scripts/bin:$PATH"
+export PATH="$KIT_ROOT/scripts/bin:$PATH"
 # Every build goes through Ezurio's wrapper (som-external/build-rules.mk).
 # BR2_SUMMIT_BUILD_VERSION names the image and .swu. The wrapper computes it
 # from VERSION but does not export it, so Buildroot's own make (which runs the
@@ -38,7 +39,7 @@ if ! OUT="$(find_out)"; then
     "${EZ_MAKE[@]}" "$TARGET"
     OUT="$(find_out)" || { echo "ERROR: Ezurio's build finished but no output/$TARGET/.config was found." >&2; exit 1; }
 fi
-echo ">>> Using build output ${OUT#/kit/}"
+echo ">>> Using build output ${OUT#"$KIT_ROOT"/}"
 
 cd "$OUT"
 
@@ -69,7 +70,7 @@ fi
 #     (post_build_common.sh), and "ig60 build" signs ig60ll.swu with your key.
 # shellcheck disable=SC2016  # literal Buildroot variable, expanded by make
 EZ_SWU_CONF='$(BR2_EXTERNAL_SUMMIT_SOM_PATH)/board/configs-common/swupdate.config'
-KIT_SWU_CONF="/kit/work/swupdate-signed.config"
+KIT_SWU_CONF="$KIT_ROOT/work/swupdate-signed.config"
 if [[ "$TARGET" == ig60ll ]]; then
     if [[ "${IG60_SIGNED_UPDATES:-yes}" == yes ]]; then
         grep -v -E '^(# )?CONFIG_(SIGNED_IMAGES|SIGALG_[A-Z]+|SSL_IMPL_[A-Z]+)[ =]' \
@@ -114,7 +115,7 @@ fi
 echo ">>> Building $TARGET (version $IG60_RELEASE)"
 "${EZ_MAKE[@]}" "$TARGET"
 
-echo ">>> Done. Images are in: ${OUT#/kit/}/images"
+echo ">>> Done. Images are in: ${OUT#"$KIT_ROOT"/}/images"
 if [[ "$dropped" -ne 0 ]]; then
     echo ">>> Some requested options were not applied; see the warnings above." >&2
 fi

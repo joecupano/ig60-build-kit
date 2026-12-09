@@ -1,15 +1,43 @@
 # IG60 Build Kit
 
 Builds Ezurio Summit Linux images for the Sentrius IG60 inside an
-Ubuntu 22.04 Podman container. No operating-system build knowledge needed.
+Ubuntu 22.04 environment: native on an Ubuntu 22.04 host, or in a Podman
+container on Ubuntu 24.04. No operating-system build knowledge needed.
 (Default image built is 13.65.0.7)
 
 Full documentation: Appendix A of the *Ezurio Sentrius IG60 Developer Guide*.
 
+## Target hardware
+
+Builds target the Ezurio Sentrius IG60 series. Test builds first on the
+**IG60 Gateway Starter Kit Linux (455-00006)**, available from DigiKey. As far
+as we know, the starter kit has no secure boot lock down. Final production
+builds will target IG60 models that support secure boot, so verify signing and
+key handling (see "Your keys and signed updates") on those models before
+release. A build that boots on the starter kit may not boot on a secure-boot
+model.
+
+IG60 models listed by DigiKey (Sentrius IG60 series, Ezurio). The DigiKey
+listing does not say which models support secure boot; confirm that with
+Ezurio.
+
+| Part | DigiKey description | Radios | Interfaces |
+| --- | --- | --- | --- |
+| **455-00006** | IG60 Gateway Starter Kit Linux (**test target**) | Wi-Fi 802.11ac, Bluetooth 4.2, LTE | Ethernet, RS-232, RS-422/485, USB |
+| 455-00008 | IG60 Gateway Kit AWS IoT GG | Wi-Fi 802.11ac, Bluetooth 5.0, LTE | Ethernet, RS-232, RS-422/485, USB |
+| 455-00076, 455-00081 | IG60 Bluetooth 5 IoT Gateway | Wi-Fi 802.11ac, Bluetooth 5.0 | Ethernet, RS-232, RS-422/485, USB |
+| 455-00084, 455-00085 | IG60-SERIAL-LTE Wireless IoT Gateway | Wi-Fi 802.11ac, Bluetooth 5.0, LTE | Ethernet, RS-232, RS-422/485, USB |
+| 455-00088, 455-00089 | IG60-BL654-LTE Bluetooth 5 and LTE | Wi-Fi 802.11ac, Bluetooth 5.0, LTE | Ethernet, USB |
+
 ## Supported build hosts
 
-- Ubuntu 24.04 on **x86-64**: a dedicated server, or Ubuntu 24.04 under **WSL2**
-  on a Windows PC (guide section 6, "Choose your build host").
+- Ubuntu 22.04 on **x86-64**: a dedicated server, a virtual machine, or Ubuntu
+  22.04 under **WSL2** on a Windows PC. The machine is assumed to be dedicated
+  to building Summit Linux, so the kit builds **natively, without a container**
+  (containers on 22.04 are deprecated).
+- Ubuntu 24.04 on **x86-64**: a dedicated server, a virtual machine, or Ubuntu
+  24.04 under **WSL2** on a Windows PC. Builds run in an Ubuntu 22.04 Podman
+  container (guide section 6, "Choose your build host").
 - On WSL2, keep the kit in your Ubuntu home folder, never under `/mnt/c`.
 - About 50 GB free disk; 16 GB RAM recommended.
 
@@ -18,10 +46,12 @@ Full documentation: Appendix A of the *Ezurio Sentrius IG60 Developer Guide*.
 ## Quick start
 
 ```bash
+# Ubuntu 24.04 only: the build runs in a container
 sudo apt install -y podman
+
 cd ~/ig60-build-kit
 ./ig60 doctor
-./ig60 setup          # one time
+./ig60 setup          # one time (22.04: installs build packages with sudo)
 ./ig60 fetch          # one time per release
 ./ig60 add-python paho-mqtt
 ./ig60 add-file ~/myapp /opt/myapp
@@ -39,7 +69,8 @@ Run `./ig60 help` for all commands.
 
 Ezurio's NAND build runs `sudo ./mkrodata.sh`, which writes the factory-data
 image through a loop device and a dm-crypt (device-mapper) target. Those need
-real root, which rootless Podman cannot give. The kit catches that one call
+real root, which rootless Podman cannot give. The kit uses the same rootless
+step on a native 22.04 host, so both hosts build the same image. The kit catches that one call
 (`scripts/bin/sudo`) and runs `scripts/mkrodata-user.sh` instead: the same
 steps, with the dm-crypt `aes-xts-plain64` encryption done in Python
 (`scripts/xts-encrypt.py`). The result is the same encrypted image, built
@@ -76,9 +107,10 @@ whether to continue. Unattended runs stop unless given `--allow-dev-keys`.
 | `ig60` | The command you run |
 | `kit.conf` | Release number, manifest URL, active profiles, optional `IG60_SIGN_CMD` |
 | `keys/` | Your signing and device keys (never committed; see `keys/README.md`) |
-| `Containerfile` | Recipe for the Ubuntu 22.04 build container |
+| `Containerfile` | Recipe for the Ubuntu 22.04 build container (24.04 hosts only) |
+| `scripts/build-packages.txt` | Packages the build needs (native 22.04 install and the container) |
 | `profiles/*.conf` | Option sets (`base`, `ccache`, `greengrass`) |
 | `packages.conf` | Packages you added |
 | `overlay/` | Files copied onto the gateway, by path |
-| `scripts/kit-build.sh` | Build steps run inside the container |
+| `scripts/kit-build.sh` | Build steps (run in the container on 24.04, directly on 22.04) |
 | `work/`, `dl/`, `dist/`, `ccache/` | Created by the kit: source, download cache, finished images, compiler cache |

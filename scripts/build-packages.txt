@@ -1,0 +1,26 @@
+# Ubuntu 22.04 packages the Summit Linux build needs.
+# Installed by "ig60 setup" on a native 22.04 host and by the Containerfile.
+build-essential
+git
+repo
+python3
+python3-setuptools
+python3-pyelftools
+swig
+libncurses-dev
+libssl-dev
+libelf-dev
+flex
+bison
+bc
+cpio
+rsync
+unzip
+wget
+file
+device-tree-compiler
+locales
+ca-certificates
+sudo
+squashfs-tools
+python3-cryptography

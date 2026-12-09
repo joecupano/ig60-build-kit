@@ -1,13 +1,14 @@
 #!/bin/sh
-# IG60 Build Kit: stand-in for "sudo" inside the build container.
+# IG60 Build Kit: stand-in for "sudo" in the build environment
+# (the build container on Ubuntu 24.04, the host itself on 22.04).
 # Ezurio's NAND post-build script runs "sudo ./mkrodata.sh ..." to build the
 # encrypted /rodata image with a loop device and device-mapper, which rootless
 # Podman cannot use. This catches that one call and runs the kit's rootless
-# version, which writes the same encrypted image. Anything else goes to the
+# version, which writes the same encrypted image on both hosts. Anything else goes to the
 # real sudo. kit-build.sh puts this folder first on PATH.
 case "$1" in
     mkrodata.sh|*/mkrodata.sh)
         orig="$1"; shift
-        exec /kit/scripts/mkrodata-user.sh "$orig" "$@" ;;
+        exec "${KIT_ROOT:-/kit}/scripts/mkrodata-user.sh" "$orig" "$@" ;;
 esac
 exec /usr/bin/sudo "$@"

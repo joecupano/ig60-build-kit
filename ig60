@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ig60: IG60 Build Kit command-line tool.
-# Builds Ezurio Summit Linux images for the Sentrius IG60 inside an
-# Ubuntu 22.04 Podman container, from an Ubuntu 24.04 x86-64 host
-# (dedicated server or WSL2).
+# Builds Ezurio Summit Linux images for the Sentrius IG60 on an x86-64 host:
+#   Ubuntu 22.04: natively (a dedicated server, VM or WSL2; no container).
+#   Ubuntu 24.04: inside an Ubuntu 22.04 Podman container.
 # Run "ig60 help" for commands.
 set -euo pipefail
 
@@ -11,7 +11,17 @@ KIT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 source "$KIT_DIR/kit.conf"
 
 SRC_HOST="$KIT_DIR/work/ig60_${IG60_RELEASE}"
-SRC_CTR="/kit/work/ig60_${IG60_RELEASE}"
+# KIT_ROOT is where the kit lives as the build sees it: the kit folder itself
+# on a native Ubuntu 22.04 host, /kit inside the Podman container on 24.04.
+# The IG60_TEST_* variables exist only so the kit's own tests can simulate
+# other hosts. Never set them for real builds.
+if [[ -r "${IG60_TEST_OS_RELEASE:-/etc/os-release}" ]] &&
+   [[ "$( . "${IG60_TEST_OS_RELEASE:-/etc/os-release}" 2>/dev/null; echo "${ID:-} ${VERSION_ID:-}")" == "ubuntu 22.04" ]]; then
+    BUILD_MODE=native;    KIT_ROOT="$KIT_DIR"
+else
+    BUILD_MODE=container; KIT_ROOT=/kit
+fi
+SRC_CTR="$KIT_ROOT/work/ig60_${IG60_RELEASE}"
 
 # Build output folder for a Buildroot target, relative to the source tree.
 # Ezurio's build uses output/<target>; older layouts used buildroot/output/<target>.
@@ -37,8 +47,6 @@ target_of() {          # sd|nand -> Buildroot target name
 }
 
 # ---------- host checks ----------
-# The IG60_TEST_* variables exist only so the kit's own tests can simulate
-# other hosts. Never set them for real builds.
 OS_RELEASE_FILE="${IG60_TEST_OS_RELEASE:-/etc/os-release}"
 PROC_VERSION_FILE="${IG60_TEST_PROC_VERSION:-/proc/version}"
 SUBUID_FILE="${IG60_TEST_SUBUID:-/etc/subuid}"
@@ -71,16 +79,32 @@ need_host() {
     if is_wsl && on_win_drive; then
         die "The kit is on the Windows drive ($KIT_DIR). Move it into your Ubuntu home folder, e.g.: mv \"$KIT_DIR\" ~/"
     fi
-    [[ "$(host_os)" == "ubuntu 24.04" ]] || warn "This host runs $(host_os). The supported build host is Ubuntu 24.04."
+    case "$(host_os)" in
+        "ubuntu 22.04"|"ubuntu 24.04") ;;
+        *) warn "This host runs $(host_os). The supported build hosts are Ubuntu 22.04 and 24.04." ;;
+    esac
+    [[ "$BUILD_MODE" == native ]] && return 0
     has_subids || die "Your user has no subuid/subgid ranges for rootless Podman. Run: sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $(id -un) && podman system migrate"
 }
+
+# Packages the build needs (one per line in scripts/build-packages.txt, shared
+# with the Containerfile).
+build_packages() { grep -v '^[[:space:]]*\(#\|$\)' "$KIT_DIR/scripts/build-packages.txt"; }
 
 need_podman() { command -v podman >/dev/null || die "Podman is not installed. Run: sudo apt install -y podman"; }
 need_image()  { podman image exists "$IMAGE_NAME" || die "Build image missing. Run: ig60 setup"; }
 need_source() { [[ -d "$SRC_HOST/som-external" ]] || die "Source not fetched. Run: ig60 fetch"; }
 
-# Run a command inside the build container, as your own user.
+# Run a command in the build environment, as your own user: directly on an
+# Ubuntu 22.04 host, inside the build container on 24.04.
 run_in() {
+    if [[ "$BUILD_MODE" == native ]]; then
+        ( cd "$KIT_DIR" && \
+          HOME="$KIT_DIR/work" BR2_DL_DIR="$KIT_DIR/dl" KIT_ROOT="$KIT_ROOT" \
+          IG60_RELEASE="$IG60_RELEASE" IG60_SIGNED_UPDATES="${IG60_SIGNED_UPDATES:-yes}" \
+          LANG=en_US.UTF-8 "$@" )
+        return
+    fi
     need_podman; need_image
     local tty=()
     [[ -t 0 && -t 1 ]] && tty=(-it)
@@ -88,6 +112,7 @@ run_in() {
         --userns=keep-id \
         -e HOME=/kit/work \
         -e BR2_DL_DIR=/kit/dl \
+        -e KIT_ROOT=/kit \
         -e IG60_RELEASE="$IG60_RELEASE" \
         -e IG60_SIGNED_UPDATES="${IG60_SIGNED_UPDATES:-yes}" \
         -v "$KIT_DIR":/kit \
@@ -97,7 +122,7 @@ run_in() {
 
 # Build one target (sd or nand), rootless.
 build_target() {
-    run_in /kit/scripts/kit-build.sh "$(target_of "$1")" /kit/work/fragment.conf
+    run_in "$KIT_ROOT/scripts/kit-build.sh" "$(target_of "$1")" "$KIT_ROOT/work/fragment.conf"
 }
 
 # Print the option lines of a .conf file: no comments, no blank lines,
@@ -340,8 +365,8 @@ cmd_help() {
 IG60 Build Kit (Summit Linux $IG60_RELEASE)
 
 First time:
-  ig60 doctor                 Check this host is ready (x86-64, Ubuntu 24.04, Podman)
-  ig60 setup                  Build the Ubuntu 22.04 build container
+  ig60 doctor                 Check this host is ready (x86-64, Ubuntu 22.04 or 24.04)
+  ig60 setup                  Prepare the build (22.04: install packages; 24.04: build the container)
   ig60 fetch                  Download the Summit Linux source
 
 Customize the image:
@@ -366,7 +391,7 @@ Build and use:
   ig60 keys-init [name]       Create a LAB key set in keys/ (see keys/README.md)
 
 Maintenance:
-  ig60 shell                  Open a shell in the build container
+  ig60 shell                  Open a shell in the build environment
   ig60 menuconfig [sd|nand]   Advanced: Buildroot menu (changes not saved by the kit)
   ig60 clean [sd|nand|all]    Delete build output (all: also the source)
 EOF
@@ -378,19 +403,29 @@ cmd_doctor() {
     arch="$(host_arch)"; os="$(host_os)"
     if [[ "$arch" == x86_64 ]]; then echo "  [ok] CPU architecture x86_64"
     else echo "  [!!] CPU architecture $arch: an x86-64 host is required"; ok=0; fi
-    if [[ "$os" == "ubuntu 24.04" ]]; then echo "  [ok] Ubuntu 24.04"
-    else echo "  [!!] host OS is '$os': the supported build host is Ubuntu 24.04"; ok=0; fi
+    case "$os" in
+        "ubuntu 22.04") echo "  [ok] Ubuntu 22.04: builds natively, no container" ;;
+        "ubuntu 24.04") echo "  [ok] Ubuntu 24.04: builds in a Ubuntu 22.04 container" ;;
+        *) echo "  [!!] host OS is '$os': the supported build hosts are Ubuntu 22.04 and 24.04"; ok=0 ;;
+    esac
     if is_wsl; then
         echo "  [ok] running under WSL2"
         if on_win_drive; then echo "  [!!] kit is on the Windows drive ($KIT_DIR): move it to your Ubuntu home folder"; ok=0
         else echo "  [ok] kit is on the Linux filesystem"; fi
     fi
-    if has_subids; then echo "  [ok] rootless Podman ids (subuid/subgid) set for $(id -un)"
-    else echo "  [!!] no subuid/subgid ranges for $(id -un): sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $(id -un)"; ok=0; fi
-    if command -v podman >/dev/null; then echo "  [ok] podman $(podman --version | awk '{print $3}')"
-    else echo "  [!!] podman missing: sudo apt install -y podman"; ok=0; fi
-    if command -v podman >/dev/null && podman image exists "$IMAGE_NAME"; then echo "  [ok] build image $IMAGE_NAME"
-    else echo "  [--] build image not built yet: ig60 setup"; fi
+    if [[ "$BUILD_MODE" == native ]]; then
+        local pkg missing=()
+        for pkg in $(build_packages); do dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg"); done
+        if [[ ${#missing[@]} -eq 0 ]]; then echo "  [ok] build packages installed"
+        else echo "  [--] build packages not installed yet: ig60 setup"; fi
+    else
+        if has_subids; then echo "  [ok] rootless Podman ids (subuid/subgid) set for $(id -un)"
+        else echo "  [!!] no subuid/subgid ranges for $(id -un): sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $(id -un)"; ok=0; fi
+        if command -v podman >/dev/null; then echo "  [ok] podman $(podman --version | awk '{print $3}')"
+        else echo "  [!!] podman missing: sudo apt install -y podman"; ok=0; fi
+        if command -v podman >/dev/null && podman image exists "$IMAGE_NAME"; then echo "  [ok] build image $IMAGE_NAME"
+        else echo "  [--] build image not built yet: ig60 setup"; fi
+    fi
     if [[ -d "$SRC_HOST/som-external" ]]; then echo "  [ok] source fetched"
     else echo "  [--] source not fetched yet: ig60 fetch"; fi
     free_gb=$(df -BG --output=avail "$KIT_DIR" | tail -1 | tr -dc '0-9')
@@ -411,11 +446,18 @@ cmd_doctor() {
 
 cmd_setup() {
     need_host
-    need_podman
     mkdir -p "$KIT_DIR"/{work,dl,overlay,dist}
     [[ -e "$KIT_DIR/overlay/.empty" ]] || touch "$KIT_DIR/overlay/.empty"
-    info "Building container image $IMAGE_NAME (one time, a few minutes)"
-    podman build -t "$IMAGE_NAME" -f "$KIT_DIR/Containerfile" "$KIT_DIR"
+    if [[ "$BUILD_MODE" == native ]]; then
+        info "Installing the build packages on this Ubuntu 22.04 host (needs sudo)"
+        # shellcheck disable=SC2046  # one word per package
+        sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $(build_packages)
+        sudo locale-gen en_US.UTF-8
+    else
+        need_podman
+        info "Building container image $IMAGE_NAME (one time, a few minutes)"
+        podman build -t "$IMAGE_NAME" -f "$KIT_DIR/Containerfile" "$KIT_DIR"
+    fi
     info "Setup complete. Next: ig60 fetch"
 }
 
@@ -613,14 +655,14 @@ cmd_verify_rodata() {
         out="$SRC_HOST/$(out_rel ig60ll)"
         sq="$out/images/rootfs.squashfs"
         [[ -f "$sq" ]] || die "No NAND root filesystem found. Build it first: ig60 build nand"
-        rel="$(run_in unsquashfs -l "/kit/${sq#"$KIT_DIR"/}" | tr -d '\r' \
+        rel="$(run_in unsquashfs -l "$KIT_ROOT/${sq#"$KIT_DIR"/}" | tr -d '\r' \
                | sed -n 's,^squashfs-root,,p' | grep -E '/rodata[^/]*\.img$' | head -n1 || true)"
         if [[ -z "$rel" ]]; then
             [[ -f "$KIT_DIR/work/rodata/rodata.img" ]] || die "No rodata image inside images/rootfs.squashfs. Pass its path: ig60 verify-rodata <img>"
             img="$KIT_DIR/work/rodata/rodata.img"
         else
             rm -rf "$KIT_DIR/work/rodata-check"
-            run_in unsquashfs -q -n -d /kit/work/rodata-check "/kit/${sq#"$KIT_DIR"/}" "$rel" >/dev/null
+            run_in unsquashfs -q -n -d "$KIT_ROOT/work/rodata-check" "$KIT_ROOT/${sq#"$KIT_DIR"/}" "$rel" >/dev/null
             img="$KIT_DIR/work/rodata-check$rel"
             info "Found $rel in the NAND root filesystem"
         fi
