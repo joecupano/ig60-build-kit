@@ -32,6 +32,39 @@ find_out() {
 
 cd "$SRC"
 
+# 0. Your keys in /rodata, release 14 and later. Ezurio's mkrodata.sh no longer
+#    needs root, so the kit's rootless stand-in (scripts/mkrodata-user.sh, used
+#    through scripts/bin/sudo) is not called. Ezurio's script instead merges an
+#    optional "customer data" folder (ENCRYPTED_FILESYSTEM_DATA_DIR) into
+#    /rodata: secret/rest-server/ssl/ replaces the stock REST server
+#    certificates, and public/ssl/misc/update.pem replaces the update public
+#    key. Put the kit's keys there. Release 13 gets them from mkrodata-user.sh.
+if grep -qF 'dmcrypt_image' "$SRC/som-external/board/scripts-common/mkrodata.sh" 2>/dev/null; then
+    KEYS="$KIT_ROOT/keys"
+    DATA="$KIT_ROOT/work/rodata-data-${IG60_RELEASE}"
+    rm -rf "$DATA"
+    if [[ -f "$KEYS/update_signing.crt" ]]; then
+        mkdir -p "$DATA/public/ssl/misc"
+        openssl x509 -in "$KEYS/update_signing.crt" -pubkey -noout -outform pem \
+            -out "$DATA/public/ssl/misc/update.pem"
+        echo ">>> /rodata: update public key from keys/update_signing.crt"
+    fi
+    if [[ -f "$KEYS/rest-server/server.crt" && -f "$KEYS/rest-server/server.key" && -f "$KEYS/rest-server/ca.crt" ]]; then
+        ssl="$DATA/secret/rest-server/ssl"
+        mkdir -p "$ssl"
+        cp "$KEYS/rest-server/server.crt" "$ssl/server.crt"
+        cp "$KEYS/rest-server/server.crt" "$ssl/provisioning.crt"
+        cp "$KEYS/rest-server/server.key" "$ssl/server.key"
+        cp "$KEYS/rest-server/server.key" "$ssl/provisioning.key"
+        cp "$KEYS/rest-server/ca.crt"     "$ssl/ca.crt"
+        cp "$KEYS/rest-server/ca.crt"     "$ssl/provisioning.ca.crt"
+        echo ">>> /rodata: REST server certificate, key and CA from keys/rest-server/"
+    elif [[ -e "$KEYS/rest-server/server.crt" || -e "$KEYS/rest-server/server.key" || -e "$KEYS/rest-server/ca.crt" ]]; then
+        echo "ERROR: keys/rest-server/ needs all three of server.crt, server.key and ca.crt" >&2; exit 1
+    fi
+    if [[ -d "$DATA" ]]; then export ENCRYPTED_FILESYSTEM_DATA_DIR="$DATA"; fi
+fi
+
 # 1. First build for this target: let Ezurio's build create the output
 #    directory and its configuration (this also does a full build).
 if ! OUT="$(find_out)"; then

@@ -3,7 +3,8 @@
 Builds Ezurio Summit Linux images for the Sentrius IG60 inside an
 Ubuntu 22.04 environment: native on an Ubuntu 22.04 host, or in a Podman
 container on Ubuntu 24.04. No operating-system build knowledge needed.
-(Default image built is 13.65.0.7)
+Supported releases: 13.65.0.7 and 14.25.0.27. You name the release on
+`fetch`, `build` and `dist`; there is no default.
 
 Full documentation: Appendix A of the *Ezurio Sentrius IG60 Developer Guide*.
 
@@ -52,11 +53,11 @@ sudo apt install -y podman
 cd ~/ig60-build-kit
 ./ig60 doctor
 ./ig60 setup          # one time (22.04: installs build packages with sudo)
-./ig60 fetch          # one time per release
+./ig60 fetch 14.25.0.27          # one time per release
 ./ig60 add-python paho-mqtt
 ./ig60 add-file ~/myapp /opt/myapp
-./ig60 build          # first build takes hours; later builds are faster
-./ig60 dist           # images + checksums in dist/
+./ig60 build 14.25.0.27         # first build takes hours; later builds are faster
+./ig60 dist 14.25.0.27          # images + checksums in dist/
 ```
 
 To install the image on a gateway's internal flash, follow guide section 7
@@ -75,7 +76,9 @@ step on a native 22.04 host, so both hosts build the same image. The kit catches
 steps, with the dm-crypt `aes-xts-plain64` encryption done in Python
 (`scripts/xts-encrypt.py`). The result is the same encrypted image, built
 without root. If a new Summit Linux release changes `mkrodata.sh`, the kit
-stops with a message rather than guess. `ig60 verify-rodata` decrypts the
+stops with a message rather than guess. Release 14 and later builds `/rodata`
+without root; the kit then hands your update certificate and REST server
+certificates (`keys/`) to Ezurio's script as customer data instead. `ig60 verify-rodata` decrypts the
 built image with the real dm-crypt on the host (needs sudo) as a cross-check.
 
 ## Your keys and signed updates
@@ -105,7 +108,7 @@ whether to continue. Unattended runs stop unless given `--allow-dev-keys`.
 | File | Purpose |
 | --- | --- |
 | `ig60` | The command you run |
-| `kit.conf` | Release number, manifest URL, active profiles, optional `IG60_SIGN_CMD` |
+| `kit.conf` | Where each release is fetched from, active profiles, optional `IG60_SIGN_CMD` |
 | `keys/` | Your signing and device keys (never committed; see `keys/README.md`) |
 | `Containerfile` | Recipe for the Ubuntu 22.04 build container (24.04 hosts only) |
 | `scripts/build-packages.txt` | Packages the build needs (native 22.04 install and the container) |
