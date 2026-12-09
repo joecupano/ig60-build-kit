@@ -30,6 +30,25 @@ Ezurio.
 | 455-00084, 455-00085 | IG60-SERIAL-LTE Wireless IoT Gateway | Wi-Fi 802.11ac, Bluetooth 5.0, LTE | Ethernet, RS-232, RS-422/485, USB |
 | 455-00088, 455-00089 | IG60-BL654-LTE Bluetooth 5 and LTE | Wi-Fi 802.11ac, Bluetooth 5.0, LTE | Ethernet, USB |
 
+## Prebuilt Ezurio images
+
+To get a generic gateway running quickly, without building, use the images
+Ezurio publishes. They are Ezurio's stock builds: not built with this kit, not
+signed with your keys, and using Ezurio's development keys (see "Your keys and
+signed updates"), so use them for lab and test units only. Both releases offer
+the SD card image (`ig60llsd`) and the NAND image and update package
+(`ig60ll`). Install steps are in guide section 7.
+
+| Release | Release page | SD card image (`ig60llsd`) | NAND image (`ig60ll`) |
+| --- | --- | --- | --- |
+| 14.25.0.27 | [LRD-REL-14.25.0.27](https://github.com/Ezurio/EZ-BSP-Buildroot-Release-Packages/releases/tag/LRD-REL-14.25.0.27) | [ig60llsd-summit-14.25.0.27.tar.bz2](https://github.com/Ezurio/EZ-BSP-Buildroot-Release-Packages/releases/download/LRD-REL-14.25.0.27/ig60llsd-summit-14.25.0.27.tar.bz2) (84 MB) | [ig60ll-summit-14.25.0.27.tar.bz2](https://github.com/Ezurio/EZ-BSP-Buildroot-Release-Packages/releases/download/LRD-REL-14.25.0.27/ig60ll-summit-14.25.0.27.tar.bz2) (83 MB) |
+| 13.65.0.7 | [LRD-REL-13.65.0.7](https://github.com/Ezurio/IG60-Summit-Linux-Release-Packages/releases/tag/LRD-REL-13.65.0.7) | [ig60llsd-summit-13.65.0.7.tar.bz2](https://github.com/Ezurio/IG60-Summit-Linux-Release-Packages/releases/download/LRD-REL-13.65.0.7/ig60llsd-summit-13.65.0.7.tar.bz2) (660 MB) | [ig60ll-summit-13.65.0.7.tar.bz2](https://github.com/Ezurio/IG60-Summit-Linux-Release-Packages/releases/download/LRD-REL-13.65.0.7/ig60ll-summit-13.65.0.7.tar.bz2) (659 MB) |
+
+The 13.65.0.7 release page also has the
+[release notes](https://github.com/Ezurio/IG60-Summit-Linux-Release-Packages/releases/download/LRD-REL-13.65.0.7/EZ-RN-IG60LL-ezurio-13_65_0_7.pdf).
+Ezurio archived that repository in July 2026, so download the files you need
+and keep your own copy.
+
 ## Supported build hosts
 
 - Ubuntu 22.04 on **x86-64**: a dedicated server, a virtual machine, or Ubuntu

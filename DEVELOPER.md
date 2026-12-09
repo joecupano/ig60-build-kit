@@ -133,7 +133,7 @@ Linux controls the BL654 through two GPIO lines under `/sys/devices/platform/gpi
 
 ## 3. Firmware and operating system
 
-The IG60 runs Summit Linux, Ezurio's embedded Linux distribution built with Buildroot. It was called Laird Linux until release 12; the newest release is 13.65.0.7 ([release page](https://github.com/Ezurio/IG60-Summit-Linux-Release-Packages/releases/tag/LRD-REL-13.65.0.7)). Everything on the NAND, from the first bootloader to your app, comes out of one Buildroot build.
+The IG60 runs Summit Linux, Ezurio's embedded Linux distribution built with Buildroot. It was called Laird Linux until release 12; the newest release is 14.25.0.27 ([release page](https://github.com/Ezurio/EZ-BSP-Buildroot-Release-Packages/releases/tag/LRD-REL-14.25.0.27)), and this guide's examples use 13.65.0.7 ([release page](https://github.com/Ezurio/IG60-Summit-Linux-Release-Packages/releases/tag/LRD-REL-13.65.0.7)). Everything on the NAND, from the first bootloader to your app, comes out of one Buildroot build.
 
 ### The boot chain
 
@@ -400,7 +400,7 @@ ls /sys/class/bluetooth/        # expect hci0 (88W8997) and hci1 (BL654)
 
 ## 6. Compiling the Operating System from Source on Ubuntu 22.04 or 24.04
 
-All IG60 images in this guide are built from **Ezurio IG60 Summit Linux 13.65.0.7** ([release LRD-REL-13.65.0.7](https://github.com/Ezurio/IG60-Summit-Linux-Release-Packages/releases/tag/LRD-REL-13.65.0.7)). The build runs on an **x86-64** host with **Ubuntu 22.04** or **Ubuntu 24.04**: a dedicated server, a virtual machine, or Ubuntu under WSL2 on Windows. Ubuntu 22.04 is the environment Ezurio's instructions assume, so a 22.04 host builds **natively, with no container** (the machine is assumed to be dedicated to building Summit Linux; containers on 22.04 are deprecated). A 24.04 host builds inside a Podman container that holds Ubuntu 22.04. **The container and Podman subsections below apply to Ubuntu 24.04 only.** On 22.04, run `./ig60 setup`, which installs the build packages with `apt`.
+All IG60 images in this guide are built from **Ezurio IG60 Summit Linux 13.65.0.7** ([release LRD-REL-13.65.0.7](https://github.com/Ezurio/IG60-Summit-Linux-Release-Packages/releases/tag/LRD-REL-13.65.0.7)). The build runs on an **x86-64** host with **Ubuntu 22.04** or **Ubuntu 24.04**: a dedicated server, a virtual machine, or Ubuntu under WSL2 on Windows. Ubuntu 22.04 is the environment Ezurio's instructions assume, so a 22.04 host builds **natively, with no container** (the machine is assumed to be dedicated to building Summit Linux; containers on 22.04 are deprecated). The hand-run steps below use 13.65.0.7. Release 14.25.0.27 comes from a different manifest repository (`https://github.com/Ezurio/EZ-BSP-Buildroot-Release-Packages.git`, branch `lrd-14.25.0.x`, manifest `ig60_14.25.0.27.xml`: add `-b lrd-14.25.0.x` to `repo init`); the build kit in Appendix A handles both. A 24.04 host builds inside a Podman container that holds Ubuntu 22.04. **The container and Podman subsections below apply to Ubuntu 24.04 only.** On 22.04, run `./ig60 setup`, which installs the build packages with `apt`.
 
 One build produces the whole image: bootloaders, kernel, root filesystem and the update package. The first build downloads and compiles everything, so it takes hours; later builds reuse the download cache and finish much faster. No prior container experience is assumed; follow the subsections in order.
 
@@ -633,7 +633,7 @@ config BR2_PACKAGE_MYAPP
 
 ### Keep your own copy
 
-Ezurio archived the IG60 release repository on July 9, 2026; it is now read-only. Any product you maintain for years should not depend on it staying online. Mirror each repository in the manifest to your own Git server (`git clone --mirror`), point the manifest's `remote` at that server, and archive your `BR2_DL_DIR` download cache and the toolchain tarball. With those in place, you can rebuild an identical image offline.
+Ezurio archived the IG60 release repository (13.65.0.7 and earlier) on July 9, 2026; it is now read-only. Any product you maintain for years should not depend on it staying online. Mirror each repository in the manifest to your own Git server (`git clone --mirror`), point the manifest's `remote` at that server, and archive your `BR2_DL_DIR` download cache and the toolchain tarball. With those in place, you can rebuild an identical image offline.
 
 ### Day-to-day workflow
 
@@ -1220,7 +1220,7 @@ It is written for developers who build Python or Greengrass V2 applications for 
 | Use a Python module the stock image lacks | Kit: `ig60 add-python` |
 | Ship your app inside the image so every gateway is identical | Kit: `ig60 add-file` |
 | Prepare gateways for Greengrass V2 | Kit: `greengrass` profile |
-| Produce an update file (`.swu`) for a fleet | Kit: `ig60 build`, then `ig60 dist` |
+| Produce an update file (`.swu`) for a fleet | Kit: `ig60 build <release>`, then `ig60 dist <release>` |
 | Change the kernel, bootloader or device tree | Not the kit: follow section 6 or ask the platform owner |
 
 ### What is in the kit
@@ -1228,7 +1228,7 @@ It is written for developers who build Python or Greengrass V2 applications for 
 | File or folder | What it is | Do you edit it? |
 | --- | --- | --- |
 | `ig60` | The command you run | No |
-| `kit.conf` | Summit Linux release number, where to download it from, active profiles, signed updates on or off (IG60\_SIGNED\_UPDATES), and an optional signing command for a KMS or HSM (IG60\_SIGN\_CMD) | Rarely: to add a profile or change release |
+| `kit.conf` | Where each Summit Linux release is downloaded from, active profiles, signed updates on or off (IG60\_SIGNED\_UPDATES), and an optional signing command for a KMS or HSM (IG60\_SIGN\_CMD) | Rarely: to add a profile or a new release |
 | `packages.conf` | The extra packages you asked for | Through `ig60 add-python` / `add-package`, or by hand |
 | `keys/` | Your update-signing certificate and key, and REST server certificates, used in place of Ezurio's development keys. Never stored in Git; `keys/README.md` explains each file | Platform owner only |
 | `overlay/` | Files that will appear on the gateway, at the same path (for example `overlay/opt/myapp/app.py` becomes `/opt/myapp/app.py`) | Through `ig60 add-file`, or by hand |
@@ -1247,17 +1247,17 @@ It is written for developers who build Python or Greengrass V2 applications for 
 You never run Buildroot yourself, but knowing the order of events helps when something goes wrong.
 
 1. **`ig60 setup`** prepares the build environment. On Ubuntu 24.04 it builds a container image holding Ubuntu 22.04 and the build tools (see section 6 for what a container is). On Ubuntu 22.04 it installs the same build tools on the host with `apt` (it asks for `sudo`) and builds natively, with no container.
-2. **`ig60 fetch`** downloads the Summit Linux source for the release in `kit.conf` into `work/`.
-3. **`ig60 build`**, the first time for each target, runs Ezurio's own build unchanged. This is the slow step (hours) and creates the standard configuration.
+2. **`ig60 fetch <release>`** downloads the Summit Linux source for the release you name (13.65.0.7 or 14.25.0.27) into `work/ig60_<release>/`. There is no default release, so `fetch`, `build` and `dist` always need one. `kit.conf` says which manifest repository each release comes from. Several releases can be fetched side by side; commands that need source use the only one fetched, or take `--release <release>`.
+3. **`ig60 build <release>`**, the first time for each target, runs Ezurio's own build unchanged. This is the slow step (hours) and creates the standard configuration.
 4. The kit then **adds your changes on top**: the options from the active profiles and `packages.conf`, and your `overlay/` folder (added alongside Ezurio's own overlay, not replacing it).
 5. Buildroot checks dependencies and **rebuilds only what changed**. Later builds skip step 3 and usually take minutes, not hours.
-6. **`ig60 dist`** copies the finished images into a dated folder under `dist/` with a checksum file and a record of what was built.
+6. **`ig60 dist <release>`** copies the finished images into a dated folder under `dist/` with a checksum file and a record of what was built.
 
 Before building, the kit checks that every option you asked for exists in this Summit Linux release. After configuring, it warns if Buildroot dropped one because of a missing dependency.
 
 `ig60 setup`, `ig60 fetch` and `ig60 build` also stop at once on a host that cannot build: one that is not x86-64, a 24.04 host without rootless Podman ids, or a WSL2 setup with the kit on the Windows drive. A host other than Ubuntu 22.04 or 24.04 gets a warning.
 
-Two things the kit does for you that a hand-run build in section 6 does not. It passes the release number to Ezurio's build (`VERSION` and `BR2_SUMMIT_BUILD_VERSION`), so images are named `...-summit-13.65.0.7...` rather than `0.13.0.0`. And it builds the NAND image's encrypted `/rodata` without root: Ezurio's `mkrodata.sh` needs a loop device and dm-crypt, so the kit catches that one call and runs `scripts/mkrodata-user.sh`, which follows the same steps and does the dm-crypt `aes-xts-plain64` encryption in Python. If a new Summit Linux release changes `mkrodata.sh`, the kit stops with a message rather than guess.
+Two things the kit does for you that a hand-run build in section 6 does not. It passes the release number to Ezurio's build (`VERSION` and `BR2_SUMMIT_BUILD_VERSION`), so images are named `...-summit-<release>...` rather than `0.13.0.0`. And it builds the NAND image's encrypted `/rodata` without root. In release 13.65.0.7, Ezurio's `mkrodata.sh` needs a loop device and dm-crypt, so the kit catches that one call and runs `scripts/mkrodata-user.sh`, which follows the same steps and does the dm-crypt `aes-xts-plain64` encryption in Python; if that script changes, the kit stops with a message rather than guess. From release 14 on, Ezurio's script runs without root, so the kit instead hands your update certificate and REST server certificates to it as customer data.
 
 It also secures the update path, which Ezurio's defaults leave open (their development keys, including the update-signing private key, ship in the public source, and their swupdate does not check signatures). With your keys in `keys/`, the kit builds your certificates into `/rodata`, turns on signature checking in the NAND image's swupdate, signs `ig60ll.swu` after each NAND build, and asks before building with any Ezurio development key that is still in use.
 
@@ -1281,7 +1281,7 @@ cd ~/ig60-build-kit
 
 ```bash
 ./ig60 setup     # a few minutes
-./ig60 fetch     # downloads about ten Git repositories
+./ig60 fetch 14.25.0.27   # downloads about ten Git repositories
 ```
 
 4. Optional: put the kit on your `PATH` so you can type `ig60` from anywhere: `mkdir -p ~/.local/bin && ln -s ~/ig60-build-kit/ig60 ~/.local/bin/ig60`. The examples below assume this.
@@ -1291,9 +1291,9 @@ cd ~/ig60-build-kit
 ```bash
 ig60 add-python paho-mqtt            # 1. say what you need
 ig60 add-file ~/src/myapp /opt/myapp # 2. add your app
-ig60 build                           # 3. build SD and NAND images (signs ig60ll.swu)
+ig60 build 14.25.0.27                # 3. build SD and NAND images (signs ig60ll.swu)
 ig60 verify-swu                      # 4. check the update package
-ig60 dist                            # 5. collect the results
+ig60 dist 14.25.0.27                 # 5. collect the results
 ```
 
 Run the first build in `tmux`, or leave the terminal open: closing it stops the build.
@@ -1338,13 +1338,13 @@ On WSL2, attach the card reader with usbipd-win first (see “Choose your build 
 
 **Install the image on a gateway's internal flash.** Follow section 7. For step 5 there, `ig60 serve` offers the newest `ig60ll.swu` over HTTP and prints its checksum and the exact `fw_update` command to run on the gateway. On WSL2, gateways usually cannot reach that server: `ig60 dist` prints the Windows path of the images, so copy `ig60ll.swu` to a USB stick from there instead.
 
-**Ship an update to gateways.** After `ig60 dist`, the update file is `dist/ig60-<release>-<date>/nand/ig60ll.swu`. Install it on one gateway with `fw_update` (see “Routine OS updates (A/B)” in section 5), then roll it out with one of the remote management options in section 9. Keep the whole `dist/` folder: `SHA256SUMS` proves which file you shipped, and `packages.conf` and `BUILD-INFO` record what was in it.
+**Ship an update to gateways.** After `ig60 dist <release>`, the update file is `dist/ig60-<release>-<date>/nand/ig60ll.swu`. Install it on one gateway with `fw_update` (see “Routine OS updates (A/B)” in section 5), then roll it out with one of the remote management options in section 9. Keep the whole `dist/` folder: `SHA256SUMS` proves which file you shipped, and `packages.conf` and `BUILD-INFO` record what was in it.
 
 **Build a C/C++ SDK that matches your image.** `ig60 sdk` (after building the SD image). The tarball lands in the build output's `images/` folder.
 
 **Start over cleanly.** `ig60 clean nand` (or `sd`) deletes that target's build output; the next build repeats the long first step. Do this after removing a package, because Buildroot does not uninstall packages from an existing build.
 
-**Check a NAND image before installing it.** After `ig60 build nand`, run:
+**Check a NAND image before installing it.** After `ig60 build <release> nand`, run:
 
 ```bash
 ig60 verify-rodata
@@ -1358,7 +1358,7 @@ It takes the `/rodata` image out of the NAND root filesystem, opens it with the 
 
 ```bash
 ig60 keys-init "Your Company lab"   # update-signing key + certificate, REST server certificates
-ig60 build nand                     # lists your keys, signs ig60ll.swu
+ig60 build 14.25.0.27 nand          # lists your keys, signs ig60ll.swu
 ig60 verify-rodata                  # update.pem in /rodata matches keys/update_signing.crt
 ig60 verify-swu                     # signed by your key, every image intact
 ```
@@ -1373,15 +1373,15 @@ If any Ezurio development key would still be used, `ig60 build` lists it and ask
 | --- | --- |
 | `ig60 doctor` | Checks the host (x86-64, Ubuntu 22.04 or 24.04, and on WSL2 that the kit is not on the Windows drive). On 24.04 also rootless Podman ids, Podman and the build image; on 22.04 the installed build packages. Then the source and free disk space |
 | `ig60 setup` | One time: on 24.04 builds the Ubuntu 22.04 build container; on 22.04 installs the build packages on the host |
-| `ig60 fetch` | Downloads the Summit Linux source for the release in `kit.conf` |
+| `ig60 fetch <release>` | Downloads the Summit Linux source for the named release, for example 14.25.0.27 |
 | `ig60 add-python <name>` | Adds a packaged Python module, for example `paho-mqtt` |
 | `ig60 add-package <OPTION>` | Adds any Buildroot option, for example `BR2_PACKAGE_HTOP` |
 | `ig60 remove <name or OPTION>` | Removes a package you added (then clean and rebuild) |
 | `ig60 add-file <source> <path>` | Copies a file or folder to that path on the gateway |
 | `ig60 search <word>` | Lists Buildroot packages whose name contains the word |
 | `ig60 list` | Shows release, profiles, your packages and added files |
-| `ig60 build [sd\|nand\|both]` | Builds images; default is both. Asks before using any Ezurio development key (--allow-dev-keys for unattended builds) and signs ig60ll.swu after a NAND build |
-| `ig60 dist` | Copies images to `dist/` with checksums and build info |
+| `ig60 build <release> [sd\|nand\|both]` | Builds images for the named release; default is both. Asks before using any Ezurio development key (--allow-dev-keys for unattended builds) and signs ig60ll.swu after a NAND build |
+| `ig60 dist <release>` | Copies the named release's images to `dist/` with checksums and build info |
 | `ig60 flash-sd <device>` | Writes the SD image to a card, with safety checks |
 | `ig60 serve [port]` | Serves the newest `ig60ll.swu` over HTTP (default port 8000) and prints the checksum and the `fw_update` command to run on the gateway |
 | `ig60 sdk [sd\|nand]` | Builds a C/C++ SDK matching your image |
@@ -1406,12 +1406,13 @@ If any Ezurio development key would still be used, `ig60 build` lists it and ask
 | Message or symptom | Cause | Fix |
 | --- | --- | --- |
 | `Build image missing. Run: ig60 setup` | Container image not built, or deleted by `podman system prune` | `ig60 setup` |
-| `Source not fetched` | `ig60 fetch` not run, or `ig60 clean all` | `ig60 fetch` |
+| `Source not fetched` | `ig60 fetch` not run for that release, or `ig60 clean all` | `ig60 fetch <release>` |
+| `Several releases are fetched` | More than one `work/ig60_*` folder | Add `--release <release>` |
 | `Option ... does not exist in release` | Typo, or package not in this Summit Linux release | `ig60 search <word>`; fix `packages.conf` or the profile |
 | `Buildroot did not keep '...'` | A dependency of that package is not enabled | Ask the platform owner which option it needs, then `ig60 add-package` it |
 | `No Buildroot package for Python module` | Module not packaged for Buildroot | Pick a listed alternative, or ask for a custom package |
-| Build stopped when the terminal closed | The build runs in your terminal | Use `tmux`, then rerun `ig60 build`; it resumes |
-| Removed package still on the gateway | Buildroot does not uninstall | `ig60 clean <sd\|nand>`, then `ig60 build` |
+| Build stopped when the terminal closed | The build runs in your terminal | Use `tmux`, then rerun `ig60 build <release>`; it resumes |
+| Removed package still on the gateway | Buildroot does not uninstall | `ig60 clean <sd\|nand>`, then `ig60 build <release>` |
 | Disk full | Build output, downloads and old `dist/` folders | Delete old `dist/` folders; `ig60 clean` a target you are not using |
 | Container errors (permissions, registry) | Podman setup | See “Container problems and fixes” in section 6 |
 | `This host is aarch64` (or another architecture) | Not an x86-64 machine; Ezurio's cross-compiler cannot run | Build on an x86-64 server or Windows PC |
@@ -1428,9 +1429,9 @@ If any Ezurio development key would still be used, `ig60 build` lists it and ask
 ### Maintaining the kit (platform owner)
 
 - **Version it.** Keep the kit in its own Git repository and tag releases (for example `kit-13.65.0.7-1`). Developers record the kit tag next to their `packages.conf`.
-- **Moving to a new Summit Linux release:** change `IG60_RELEASE` in `kit.conf`, run `ig60 fetch`, `ig60 clean all` on a test machine, rebuild, and check that every profile option still exists (the build checks this for you). Then tag a new kit version.
+- **Moving to a new Summit Linux release:** run `ig60 fetch <new release>` (add its manifest location to `kit_manifest_for` in `kit.conf` if it is not in the EZ-BSP repository), build it on a test machine with `ig60 build <new release>`, and check that every profile option still exists (the build checks this for you). Then tag a new kit version.
 - **Pin the build environment.** For long-term builds, replace the `FROM` line in the `Containerfile` with an image digest (`ubuntu:22.04@sha256:...`) so that every rebuild uses identical tools.
-- **Mirror the source.** Point `IG60_MANIFEST_URL` at your own mirror of the Ezurio repositories, and archive `dl/`, so that builds keep working if upstream sites change (see “Keep your own copy” in section 6). This matters because Ezurio archived the IG60 release repository in July 2026.
+- **Mirror the source.** Point `IG60_MANIFEST_URL_OVERRIDE` (and `IG60_MANIFEST_BRANCH_OVERRIDE`) at your own mirror of the Ezurio repositories, and archive `dl/`, so that builds keep working if upstream sites change (see “Keep your own copy” in section 6). This matters because Ezurio archived the IG60 release repository in July 2026.
 - **Add a profile** for any option set your team reuses: create `profiles/<name>.conf` with one `BR2_...=y` line per option, and document it here.
 - **Own the keys.** Generate production keys in an HSM or KMS, keep an offline backup of the update-signing key, and give the build host only the certificates plus `IG60_SIGN_CMD`. Agree with Ezurio how `key-fs.bin` and the secure-boot key are provisioned before the first production build; the signing and key security briefing lists the open questions.
 
