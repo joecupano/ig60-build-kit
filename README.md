@@ -10,8 +10,8 @@ Full documentation: Appendix A of the *Ezurio Sentrius IG60 Developer Guide*.
 ## Target hardware
 
 Builds target the Ezurio Sentrius IG60 series. Test builds first on the
-**IG60 Gateway Starter Kit Linux (455-00006)**, available from DigiKey. As far
-as we know, the starter kit has no secure boot lock down. Final production
+**IG60 Gateway Starter Kit Linux (455-00006)**, available from DigiKey. The
+starter kit has no secure boot requirements (confirmed). Final production
 builds will target IG60 models that support secure boot, so verify signing and
 key handling (see "Your keys and signed updates") on those models before
 release. A build that boots on the starter kit may not boot on a secure-boot

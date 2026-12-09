@@ -89,7 +89,7 @@ The part number on the label tells you two things: whether the unit has an LTE m
 | 455-00088 | IG60-BL654-LTE | Laird Linux, LTE Cat-1 modem |
 | 455-00089 | IG60-BL654-LTE | AWS IoT Greengrass edition, LTE Cat-1 modem |
 
-DigiKey lists 455-00006 with Bluetooth 4.2, where the BL654 models list Bluetooth 5.0, so do not assume it matches them exactly. This project tests builds first on the 455-00006 starter kit, which as far as we know has no secure boot lock down. Final production builds will target IG60 models that support secure boot, so confirm with Ezurio which part numbers those are, and verify signing and key handling (Appendix A, Appendix B) on them before release.
+DigiKey lists 455-00006 with Bluetooth 4.2, where the BL654 models list Bluetooth 5.0, so do not assume it matches them exactly. This project tests builds first on the 455-00006 starter kit, which has no secure boot requirements (confirmed). Final production builds will target IG60 models that support secure boot, so confirm with Ezurio which part numbers those are, and verify signing and key handling (Appendix A, Appendix B) on them before release.
 
 The "LL" (Laird Linux) units are the developer-friendly ones. A Greengrass-edition unit can be reflashed to Summit Linux, which is what the rest of this guide assumes.
 
